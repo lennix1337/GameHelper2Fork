@@ -31,6 +31,11 @@ namespace Radar
                 return true;
             }
 
+            if (x < 0 || y < 0 || x >= bytesPerRow * 2)
+            {
+                return false;
+            }
+
             var byteIndex = (y * bytesPerRow) + (x / 2);
 
             if ((uint)byteIndex >= (uint)walkableData.Length)
@@ -139,6 +144,76 @@ namespace Radar
             }
 
             return result;
+        }
+
+        /// <summary>
+        /// Checks whether every cell along a Bresenham line from start to end is walkable,
+        /// returning false immediately upon hitting the first blocked cell.
+        /// </summary>
+        public static bool IsLineClear(
+            byte[] walkableData,
+            int bytesPerRow,
+            Vector2 start,
+            Vector2 end,
+            HashSet<(int, int)>? doorOverrides = null)
+        {
+            return IsLineClear(
+                walkableData,
+                bytesPerRow,
+                (int)Math.Round(start.X),
+                (int)Math.Round(start.Y),
+                (int)Math.Round(end.X),
+                (int)Math.Round(end.Y),
+                doorOverrides);
+        }
+
+        /// <summary>
+        /// Checks whether every cell along a Bresenham line from (x0,y0) to (x1,y1) is walkable,
+        /// returning false immediately upon hitting the first blocked cell.
+        /// </summary>
+        public static bool IsLineClear(
+            byte[] walkableData,
+            int bytesPerRow,
+            int x0,
+            int y0,
+            int x1,
+            int y1,
+            HashSet<(int, int)>? doorOverrides = null)
+        {
+            var dx = Math.Abs(x1 - x0);
+            var dy = Math.Abs(y1 - y0);
+            var sx = x0 < x1 ? 1 : -1;
+            var sy = y0 < y1 ? 1 : -1;
+            var err = dx - dy;
+
+            var x = x0;
+            var y = y0;
+
+            while (true)
+            {
+                if (!IsWalkable(walkableData, bytesPerRow, x, y, doorOverrides))
+                {
+                    return false;
+                }
+
+                if (x == x1 && y == y1)
+                {
+                    return true;
+                }
+
+                var e2 = err * 2;
+                if (e2 > -dy)
+                {
+                    err -= dy;
+                    x += sx;
+                }
+
+                if (e2 < dx)
+                {
+                    err += dx;
+                    y += sy;
+                }
+            }
         }
 
         /// <summary>

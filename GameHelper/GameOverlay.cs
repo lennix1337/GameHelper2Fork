@@ -72,6 +72,8 @@ namespace GameHelper
 
             UniversalFont.ApplyFromSettings();
 
+            StreamHide.Apply(Core.GHSettings.HideOverlayFromCapture);
+
             PManager.InitializePlugins();
             return Task.CompletedTask;
         }
@@ -112,6 +114,10 @@ namespace GameHelper
                     (Core.GHSettings.FixTaskbarNotShowing ?
                         new System.Drawing.Size(0, 1) :
                         System.Drawing.Size.Empty);
+                if (Core.GHSettings.HideOverlayFromCapture)
+                {
+                    StreamHide.Apply(true);
+                }
             }
         }
     }

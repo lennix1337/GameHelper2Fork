@@ -5,6 +5,8 @@
 namespace GameHelper.Utils
 {
     using System;
+    using System.Buffers;
+    using System.Buffers.Binary;
     using System.Collections.Generic;
     using System.Runtime.InteropServices;
     using System.Text;
@@ -185,6 +187,67 @@ namespace GameHelper.Utils
             return this.ReadMemoryArray<T>(nativeContainer.First, (int)length / typeSize);
         }
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool ReadProcessMemory(IntPtr hProcess, IntPtr lpBaseAddress, byte[] lpBuffer, nint nSize, out nint lpNumberOfBytesRead);
+
+        /// <summary>
+        ///     Reads exactly <paramref name="byteCount"/> bytes from process memory into <paramref name="buffer"/>.
+        /// </summary>
+        internal bool TryReadBytes(IntPtr address, byte[] buffer, int byteCount)
+        {
+            if (this.IsInvalid || !IsValidAddress(address) || byteCount <= 0 || byteCount > buffer.Length)
+            {
+                return false;
+            }
+
+            try
+            {
+                if (!ReadProcessMemory(this.handle, address, buffer, byteCount, out var bytesRead) ||
+                    bytesRead != byteCount)
+                {
+                    RecordDiagnosticFailure("byte[]", address);
+                    return false;
+                }
+
+                return true;
+            }
+            catch
+            {
+                RecordDiagnosticFailure("byte[]", address);
+                return false;
+            }
+        }
+
+        /// <summary>
+        ///     Reads <paramref name="buffer"/>.Length elements from process memory without allocating a new array.
+        /// </summary>
+        internal bool TryReadMemoryArray<T>(IntPtr address, T[] buffer)
+            where T : unmanaged
+        {
+            if (this.IsInvalid || !IsValidAddress(address) || buffer.Length == 0)
+            {
+                return false;
+            }
+
+            try
+            {
+                var expectedBytes = (long)buffer.Length * Marshal.SizeOf<T>();
+                if (!NativeWrapper.ReadProcessMemoryArray(this.handle, address, buffer, out var numBytesRead) ||
+                    numBytesRead.ToInt64() < expectedBytes)
+                {
+                    RecordDiagnosticFailure($"{typeof(T).Name}[]", address);
+                    return false;
+                }
+
+                return true;
+            }
+            catch
+            {
+                RecordDiagnosticFailure($"{typeof(T).Name}[]", address);
+                return false;
+            }
+        }
+
         /// <summary>
         ///     Reads the process memory as an array.
         /// </summary>
@@ -249,23 +312,33 @@ namespace GameHelper.Utils
 
             if (nativecontainer.Capacity <= 15)
             {
-                var buffer = BitConverter.GetBytes(nativecontainer.Buffer.ToInt64());
-                var ret = Encoding.ASCII.GetString(buffer);
-                buffer = BitConverter.GetBytes(nativecontainer.ReservedBytes.ToInt64());
-                ret += Encoding.ASCII.GetString(buffer);
-                if (nativecontainer.Length < ret.Length)
-                {
-                    return ret[..nativecontainer.Length];
-                }
-                else
+                if (nativecontainer.Length > 15)
                 {
                     return string.Empty;
                 }
+
+                Span<byte> buf = stackalloc byte[16];
+                BinaryPrimitives.WriteInt64LittleEndian(buf, nativecontainer.Buffer.ToInt64());
+                BinaryPrimitives.WriteInt64LittleEndian(buf[8..], nativecontainer.ReservedBytes.ToInt64());
+                return Encoding.ASCII.GetString(buf[..nativecontainer.Length]);
             }
             else
             {
-                var buffer = this.ReadMemoryArray<byte>(nativecontainer.Buffer, nativecontainer.Length);
-                return Encoding.ASCII.GetString(buffer);
+                var rented = ArrayPool<byte>.Shared.Rent(nativecontainer.Length);
+                try
+                {
+                    var expectedBytes = nativecontainer.Length;
+                    if (!this.TryReadBytes(nativecontainer.Buffer, rented, expectedBytes))
+                    {
+                        return string.Empty;
+                    }
+
+                    return Encoding.ASCII.GetString(rented, 0, expectedBytes);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
             }
         }
 
@@ -287,23 +360,33 @@ namespace GameHelper.Utils
 
             if (nativecontainer.Capacity <= 8)
             {
-                var buffer = BitConverter.GetBytes(nativecontainer.Buffer.ToInt64());
-                var ret = Encoding.Unicode.GetString(buffer);
-                buffer = BitConverter.GetBytes(nativecontainer.ReservedBytes.ToInt64());
-                ret += Encoding.Unicode.GetString(buffer);
-                if (nativecontainer.Length < ret.Length)
-                {
-                    return ret[..nativecontainer.Length];
-                }
-                else
+                if (nativecontainer.Length > 8)
                 {
                     return string.Empty;
                 }
+
+                Span<byte> buf = stackalloc byte[16];
+                BinaryPrimitives.WriteInt64LittleEndian(buf, nativecontainer.Buffer.ToInt64());
+                BinaryPrimitives.WriteInt64LittleEndian(buf[8..], nativecontainer.ReservedBytes.ToInt64());
+                return Encoding.Unicode.GetString(buf[..(nativecontainer.Length * 2)]);
             }
             else
             {
-                var buffer = this.ReadMemoryArray<byte>(nativecontainer.Buffer, nativecontainer.Length * 2);
-                return Encoding.Unicode.GetString(buffer);
+                var byteLen = nativecontainer.Length * 2;
+                var rented = ArrayPool<byte>.Shared.Rent(byteLen);
+                try
+                {
+                    if (!this.TryReadBytes(nativecontainer.Buffer, rented, byteLen))
+                    {
+                        return string.Empty;
+                    }
+
+                    return Encoding.Unicode.GetString(rented, 0, byteLen);
+                }
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rented);
+                }
             }
         }
 
@@ -314,14 +397,27 @@ namespace GameHelper.Utils
         /// <returns>string read.</returns>
         internal string ReadString(IntPtr address)
         {
-            var buffer = this.ReadMemoryArray<byte>(address, 128);
-            var count = Array.IndexOf<byte>(buffer, 0x00, 0);
-            if (count > 0)
+            const int MaxBytes = 128;
+            if (this.IsInvalid || !IsValidAddress(address))
             {
-                return Encoding.ASCII.GetString(buffer, 0, count);
+                return string.Empty;
             }
 
-            return string.Empty;
+            var rented = ArrayPool<byte>.Shared.Rent(MaxBytes);
+            try
+            {
+                if (!this.TryReadBytes(address, rented, MaxBytes))
+                {
+                    return string.Empty;
+                }
+
+                var count = Array.IndexOf<byte>(rented, 0x00, 0, MaxBytes);
+                return count > 0 ? Encoding.ASCII.GetString(rented, 0, count) : string.Empty;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 
         /// <summary>
@@ -332,25 +428,36 @@ namespace GameHelper.Utils
         /// <returns>string read from the memory.</returns>
         internal string ReadUnicodeString(IntPtr address)
         {
-            var buffer = this.ReadMemoryArray<byte>(address, 256);
-            var count = 0x00;
-            for (var i = 0; i < buffer.Length - 2; i++)
-            {
-                if (buffer[i] == 0x00 && buffer[i + 1] == 0x00 && buffer[i + 2] == 0x00)
-                {
-                    count = i % 2 == 0 ? i : i + 1;
-                    break;
-                }
-            }
-
-            // let's not return a string if null isn't found.
-            if (count == 0)
+            const int MaxBytes = 256;
+            if (this.IsInvalid || !IsValidAddress(address))
             {
                 return string.Empty;
             }
 
-            var ret = Encoding.Unicode.GetString(buffer, 0, count);
-            return ret;
+            var rented = ArrayPool<byte>.Shared.Rent(MaxBytes);
+            try
+            {
+                if (!this.TryReadBytes(address, rented, MaxBytes))
+                {
+                    return string.Empty;
+                }
+
+                var count = 0x00;
+                for (var i = 0; i < MaxBytes - 2; i++)
+                {
+                    if (rented[i] == 0x00 && rented[i + 1] == 0x00 && rented[i + 2] == 0x00)
+                    {
+                        count = i % 2 == 0 ? i : i + 1;
+                        break;
+                    }
+                }
+
+                return count == 0 ? string.Empty : Encoding.Unicode.GetString(rented, 0, count);
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
         }
 
         /// <summary>
@@ -381,11 +488,12 @@ namespace GameHelper.Utils
             // TODO: Benchmark 64 childrens
             var totalChildrenProcessed = processSubTree(first64Childrens, parent, 64);
 
+            var workerQueueCapacity = Math.Clamp(nativeContainer.Size, 16, 2000);
             // then Parallel.ForEach loop will process those 32 childrens in parallel
             Parallel.ForEach(first64Childrens,
                 new ParallelOptions() { MaxDegreeOfParallelism = Core.GHSettings.EntityReaderMaxDegreeOfParallelism },
                 // executed once per task/thread
-                () => { return (new Queue<StdMapNode<TKey, TValue>>(2000), new int()); },
+                () => { return (new Queue<StdMapNode<TKey, TValue>>(workerQueueCapacity), new int()); },
                 // executed once per iteration
                 (first32Child, _, _, localState) =>
                 {

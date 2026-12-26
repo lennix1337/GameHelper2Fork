@@ -861,6 +861,11 @@ namespace GameHelper.Settings
                 ImGui.Checkbox(L.Label("settings.misc.disable_entity_processing", "Disable entity processing when in town or hideout", "DisableEntityProcessingInTownOrHideout"),
                     ref Core.GHSettings.DisableEntityProcessingInTownOrHideout);
                 ImGui.Checkbox(L.Label("settings.misc.hide_overlay_on_start", "Hide overlay settings upon start", "HideSettingWindowOnStart"), ref Core.GHSettings.HideSettingWindowOnStart);
+                if (ImGui.Checkbox(L.Label("settings.misc.hide_from_capture", "Hide overlay from screen capture (OBS / Discord)", "HideOverlayFromCapture"),
+                    ref Core.GHSettings.HideOverlayFromCapture))
+                {
+                    StreamHide.Apply(Core.GHSettings.HideOverlayFromCapture);
+                }
                 ImGui.Checkbox(L.Label("settings.misc.close_when_game_exit", "Close GameHelper when Game Exit", "CloseWhenGameExit"), ref Core.GHSettings.CloseWhenGameExit);
                 if (ImGui.Checkbox(L.Label("settings.misc.vsync", "V-Sync", "VSync"), ref Core.Overlay.VSync))
                 {

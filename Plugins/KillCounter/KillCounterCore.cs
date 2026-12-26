@@ -1,0 +1,516 @@
+// <copyright file="KillCounterCore.cs" company="None">
+// Copyright (c) None. All rights reserved.
+// </copyright>
+
+namespace KillCounter
+{
+    using System;
+    using System.Collections.Generic;
+    using System.IO;
+    using System.Numerics;
+    using System.Reflection;
+    using Coroutine;
+    using GameHelper;
+    using GameHelper.CoroutineEvents;
+    using GameHelper.Plugin;
+    using GameHelper.RemoteEnums;
+    using GameHelper.RemoteEnums.Entity;
+    using GameHelper.RemoteObjects.Components;
+    using GameHelper.RemoteObjects.States.InGameStateObjects;
+    using GameHelper.Utils;
+    using ImGuiNET;
+    using Newtonsoft.Json;
+
+    /// <summary>
+    ///     Read-only per-map and session kill/pickup tracker with a Map-End Summary Card.
+    /// </summary>
+    public sealed class KillCounterCore : PCore<KillCounterSettings>
+    {
+        private const int ScanIntervalMs = 100;
+        private const int MaxRecentPickups = 5;
+
+        private sealed class CounterBucket
+        {
+            public string AreaName = string.Empty;
+            public DateTime StartedUtc = DateTime.UtcNow;
+            public TimeSpan Duration;
+            public int Normal;
+            public int Magic;
+            public int Rare;
+            public int Unique;
+            public int NotablePickups;
+            public readonly List<string> RecentPickups = new();
+
+            public int TotalKills => this.Normal + this.Magic + this.Rare + this.Unique;
+
+            public void AddKill(Rarity rarity)
+            {
+                switch (rarity)
+                {
+                    case Rarity.Magic:
+                        this.Magic++;
+                        break;
+                    case Rarity.Rare:
+                        this.Rare++;
+                        break;
+                    case Rarity.Unique:
+                        this.Unique++;
+                        break;
+                    default:
+                        this.Normal++;
+                        break;
+                }
+            }
+
+            public void AddPickup(string name)
+            {
+                this.NotablePickups++;
+                this.RecentPickups.Insert(0, name);
+                if (this.RecentPickups.Count > MaxRecentPickups)
+                {
+                    this.RecentPickups.RemoveAt(this.RecentPickups.Count - 1);
+                }
+            }
+
+            public CounterBucket Snapshot(DateTime nowUtc)
+            {
+                var copy = new CounterBucket
+                {
+                    AreaName = this.AreaName,
+                    StartedUtc = this.StartedUtc,
+                    Duration = nowUtc - this.StartedUtc,
+                    Normal = this.Normal,
+                    Magic = this.Magic,
+                    Rare = this.Rare,
+                    Unique = this.Unique,
+                    NotablePickups = this.NotablePickups,
+                };
+                copy.RecentPickups.AddRange(this.RecentPickups);
+                return copy;
+            }
+        }
+
+        private readonly Dictionary<uint, Rarity> trackedMonsters = new();
+        private readonly HashSet<uint> countedKillIds = new();
+        private readonly Dictionary<uint, (string Name, Vector2 GridPos, bool LastNearPlayer)> trackedGroundItems = new();
+        private readonly HashSet<uint> seenGroundItemIds = new();
+        private readonly List<uint> removedScratch = new();
+
+        private CounterBucket currentMap = new();
+        private CounterBucket session = new();
+        private CounterBucket? lastCompletedMap;
+        private DateTime mapEndCardUntilUtc = DateTime.MinValue;
+        private long nextScanTickMs;
+        private bool currentAreaIsTownOrHideout;
+        private int mapsCompleted;
+
+        private ActiveCoroutine? onAreaChangeCoroutine;
+
+        private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
+
+        /// <inheritdoc />
+        public override void OnEnable(bool isGameOpened)
+        {
+            if (File.Exists(this.SettingPathname))
+            {
+                try
+                {
+                    var content = File.ReadAllText(this.SettingPathname);
+                    this.Settings = JsonConvert.DeserializeObject<KillCounterSettings>(content) ?? new KillCounterSettings();
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[KillCounter] Failed to load settings: {ex.Message}");
+                }
+            }
+
+            this.ResetSession();
+            if (isGameOpened)
+            {
+                this.SyncAreaMetadata();
+            }
+
+            this.onAreaChangeCoroutine = CoroutineHandler.Start(this.OnAreaChange());
+        }
+
+        /// <inheritdoc />
+        public override void OnDisable()
+        {
+            this.onAreaChangeCoroutine?.Cancel();
+            this.onAreaChangeCoroutine = null;
+        }
+
+        /// <inheritdoc />
+        public override void SaveSettings()
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(this.SettingPathname)!);
+            File.WriteAllText(this.SettingPathname, JsonConvert.SerializeObject(this.Settings, Formatting.Indented));
+        }
+
+        /// <inheritdoc />
+        public override void DrawSettings()
+        {
+            ImGui.Checkbox("Show HUD", ref this.Settings.ShowHud);
+            ImGui.Checkbox("Hide HUD in Town/Hideout", ref this.Settings.HideInTownOrHideout);
+            ImGui.Checkbox("Show Map-End Summary Card", ref this.Settings.ShowMapEndCard);
+            ImGui.DragFloat("Summary Card Duration (s)", ref this.Settings.MapEndCardDurationSeconds, 0.5f, 3f, 60f, "%.1f");
+            ImGui.Checkbox("Track Notable Ground Pickups", ref this.Settings.TrackNotablePickups);
+            ImGuiHelper.ToolTip("Detects currency, uniques, waystones, runes and omens disappearing near the player.");
+            ImGui.DragFloat("Pickup Detect Radius (grid)", ref this.Settings.PickupDetectRadiusGrid, 1f, 10f, 80f, "%.0f");
+            ImGui.DragFloat("HUD Background Alpha", ref this.Settings.HudBackgroundAlpha, 0.02f, 0.1f, 1.0f, "%.2f");
+            if (ImGui.Button("Reset Session"))
+            {
+                this.ResetSession();
+            }
+        }
+
+        /// <inheritdoc />
+        public override void DrawUI()
+        {
+            if (Core.States.GameCurrentState != GameStateTypes.InGameState)
+            {
+                return;
+            }
+
+            var nowMs = Environment.TickCount64;
+            if (nowMs >= this.nextScanTickMs)
+            {
+                this.nextScanTickMs = nowMs + ScanIntervalMs;
+                this.ScanEntities();
+            }
+
+            this.DrawMapEndCard();
+
+            if (!this.Settings.ShowHud)
+            {
+                return;
+            }
+
+            if (this.Settings.HideInTownOrHideout && this.currentAreaIsTownOrHideout)
+            {
+                return;
+            }
+
+            ImGui.SetNextWindowBgAlpha(Math.Clamp(this.Settings.HudBackgroundAlpha, 0.1f, 1.0f));
+            var flags = ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing;
+            if (ImGui.Begin("Kill Counter##KillCounterHud", ref this.Settings.ShowHud, flags))
+            {
+                var mapElapsed = DateTime.UtcNow - this.currentMap.StartedUtc;
+                var mapRate = mapElapsed.TotalHours > 0.001 ? this.currentMap.TotalKills / mapElapsed.TotalHours : 0;
+
+                ImGui.TextColored(new Vector4(0.95f, 0.85f, 0.45f, 1f),
+                    string.IsNullOrEmpty(this.currentMap.AreaName) ? "Map" : this.currentMap.AreaName);
+                ImGui.Text($"Time: {mapElapsed:mm\\:ss}   Kills: {this.currentMap.TotalKills} ({mapRate:F0}/h)");
+                ImGui.Text($"N:{this.currentMap.Normal}  M:{this.currentMap.Magic}  R:{this.currentMap.Rare}  U:{this.currentMap.Unique}");
+                if (this.Settings.TrackNotablePickups)
+                {
+                    ImGui.Text($"Pickups: {this.currentMap.NotablePickups}");
+                }
+
+                ImGui.Separator();
+                var sessionElapsed = DateTime.UtcNow - this.session.StartedUtc;
+                var sessionRate = sessionElapsed.TotalHours > 0.001 ? this.session.TotalKills / sessionElapsed.TotalHours : 0;
+                ImGui.Text($"Session ({this.mapsCompleted} maps, {sessionElapsed:hh\\:mm\\:ss})");
+                ImGui.Text($"Kills: {this.session.TotalKills} ({sessionRate:F0}/h)  Pickups: {this.session.NotablePickups}");
+
+                if (this.currentMap.RecentPickups.Count > 0)
+                {
+                    ImGui.Separator();
+                    foreach (var item in this.currentMap.RecentPickups)
+                    {
+                        ImGui.TextColored(new Vector4(0.6f, 0.95f, 0.7f, 1f), $"+ {item}");
+                    }
+                }
+
+                if (ImGui.SmallButton("Reset Session"))
+                {
+                    this.ResetSession();
+                }
+            }
+
+            ImGui.End();
+        }
+
+        private void DrawMapEndCard()
+        {
+            if (!this.Settings.ShowMapEndCard || this.lastCompletedMap == null || DateTime.UtcNow >= this.mapEndCardUntilUtc)
+            {
+                return;
+            }
+
+            var card = this.lastCompletedMap;
+            var remaining = Math.Max(0, (this.mapEndCardUntilUtc - DateTime.UtcNow).TotalSeconds);
+            var rate = card.Duration.TotalHours > 0.001 ? card.TotalKills / card.Duration.TotalHours : 0;
+
+            ImGui.SetNextWindowBgAlpha(0.88f);
+            var flags = ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing;
+            var open = true;
+            if (ImGui.Begin($"Map Summary ({remaining:F0}s)##KillCounterMapEnd", ref open, flags))
+            {
+                ImGui.TextColored(new Vector4(1f, 0.84f, 0.25f, 1f), card.AreaName);
+                ImGui.Separator();
+                ImGui.Text($"Duration: {card.Duration:mm\\:ss}");
+                ImGui.Text($"Total Kills: {card.TotalKills} ({rate:F0}/h)");
+                ImGui.Text($"Normal: {card.Normal}   Magic: {card.Magic}");
+                ImGui.Text($"Rare: {card.Rare}   Unique: {card.Unique}");
+                ImGui.Text($"Notable Pickups: {card.NotablePickups}");
+                if (card.RecentPickups.Count > 0)
+                {
+                    ImGui.Separator();
+                    foreach (var name in card.RecentPickups)
+                    {
+                        ImGui.TextColored(new Vector4(0.6f, 0.95f, 0.7f, 1f), $"+ {name}");
+                    }
+                }
+            }
+
+            ImGui.End();
+            if (!open)
+            {
+                this.mapEndCardUntilUtc = DateTime.MinValue;
+            }
+        }
+
+        private IEnumerator<Wait> OnAreaChange()
+        {
+            while (true)
+            {
+                yield return new Wait(RemoteEvents.AreaChanged);
+
+                var wasCombatArea = !this.currentAreaIsTownOrHideout;
+                if (wasCombatArea && this.currentMap.TotalKills > 0)
+                {
+                    this.lastCompletedMap = this.currentMap.Snapshot(DateTime.UtcNow);
+                    this.mapsCompleted++;
+                }
+
+                this.SyncAreaMetadata();
+
+                if (wasCombatArea && this.currentAreaIsTownOrHideout && this.lastCompletedMap != null && this.Settings.ShowMapEndCard)
+                {
+                    this.mapEndCardUntilUtc = DateTime.UtcNow.AddSeconds(Math.Max(3f, this.Settings.MapEndCardDurationSeconds));
+                }
+
+                this.ResetCurrentMap();
+            }
+        }
+
+        private void SyncAreaMetadata()
+        {
+            var area = Core.States.InGameStateObject.CurrentWorldInstance.AreaDetails;
+            this.currentAreaIsTownOrHideout = area.IsTown || area.IsHideout;
+            this.currentMap.AreaName = area.Name;
+        }
+
+        private void ResetSession()
+        {
+            this.session = new CounterBucket { StartedUtc = DateTime.UtcNow };
+            this.mapsCompleted = 0;
+            this.lastCompletedMap = null;
+            this.mapEndCardUntilUtc = DateTime.MinValue;
+            this.ResetCurrentMap();
+        }
+
+        private void ResetCurrentMap()
+        {
+            var area = Core.States.InGameStateObject.CurrentWorldInstance.AreaDetails;
+            this.currentMap = new CounterBucket
+            {
+                AreaName = area.Name,
+                StartedUtc = DateTime.UtcNow,
+            };
+            this.trackedMonsters.Clear();
+            this.countedKillIds.Clear();
+            this.trackedGroundItems.Clear();
+            this.seenGroundItemIds.Clear();
+        }
+
+        private void ScanEntities()
+        {
+            var area = Core.States.InGameStateObject.CurrentAreaInstance;
+            if (area == null || this.currentAreaIsTownOrHideout)
+            {
+                return;
+            }
+
+            Vector2 playerGridPos = Vector2.Zero;
+            var hasPlayerPos = area.Player.TryGetComponent<Render>(out var playerRender);
+            if (hasPlayerPos && playerRender != null)
+            {
+                playerGridPos = new Vector2(playerRender.GridPosition.X, playerRender.GridPosition.Y);
+            }
+
+            this.seenGroundItemIds.Clear();
+            var radiusSq = this.Settings.PickupDetectRadiusGrid * this.Settings.PickupDetectRadiusGrid;
+
+            foreach (var kv in area.AwakeEntities)
+            {
+                var entity = kv.Value;
+                if (!entity.IsValid)
+                {
+                    continue;
+                }
+
+                if (entity.EntityType == EntityTypes.Monster)
+                {
+                    this.TrackMonster(entity);
+                }
+                else if (this.Settings.TrackNotablePickups && entity.EntityType == EntityTypes.Item)
+                {
+                    this.TrackGroundItem(entity, hasPlayerPos, playerGridPos, radiusSq);
+                }
+            }
+
+            if (this.Settings.TrackNotablePickups && this.trackedGroundItems.Count > 0)
+            {
+                this.removedScratch.Clear();
+                foreach (var kv in this.trackedGroundItems)
+                {
+                    if (!this.seenGroundItemIds.Contains(kv.Key))
+                    {
+                        this.removedScratch.Add(kv.Key);
+                    }
+                }
+
+                foreach (var id in this.removedScratch)
+                {
+                    if (this.trackedGroundItems.TryGetValue(id, out var info))
+                    {
+                        this.trackedGroundItems.Remove(id);
+                        if (info.LastNearPlayer)
+                        {
+                            this.currentMap.AddPickup(info.Name);
+                            this.session.AddPickup(info.Name);
+                        }
+                    }
+                }
+            }
+        }
+
+        private void TrackMonster(Entity entity)
+        {
+            var id = entity.Id;
+            if (this.countedKillIds.Contains(id))
+            {
+                return;
+            }
+
+            var isFriendly = entity.EntityState == EntityStates.MonsterFriendly;
+            if (isFriendly)
+            {
+                return;
+            }
+
+            if (!this.trackedMonsters.TryGetValue(id, out var rarity))
+            {
+                rarity = entity.TryGetComponent<ObjectMagicProperties>(out var omp) ? omp.Rarity : Rarity.Normal;
+                this.trackedMonsters[id] = rarity;
+            }
+
+            var isDead = entity.EntityState == EntityStates.Useless;
+            if (!isDead && entity.TryGetComponent<Life>(out var life))
+            {
+                isDead = !life.IsAlive || life.Health.Current <= 0;
+            }
+
+            if (isDead)
+            {
+                this.countedKillIds.Add(id);
+                this.trackedMonsters.Remove(id);
+                this.currentMap.AddKill(rarity);
+                this.session.AddKill(rarity);
+            }
+        }
+
+        private void TrackGroundItem(Entity entity, bool hasPlayerPos, Vector2 playerGridPos, float radiusSq)
+        {
+            var id = entity.Id;
+            this.seenGroundItemIds.Add(id);
+
+            if (this.trackedGroundItems.TryGetValue(id, out var existing))
+            {
+                if (hasPlayerPos)
+                {
+                    var near = Vector2.DistanceSquared(existing.GridPos, playerGridPos) <= radiusSq;
+                    if (near != existing.LastNearPlayer)
+                    {
+                        this.trackedGroundItems[id] = (existing.Name, existing.GridPos, near);
+                    }
+                }
+
+                return;
+            }
+
+            if (!entity.TryGetComponent<WorldItem>(out var worldItem) || worldItem.ItemEntityAddress == IntPtr.Zero)
+            {
+                return;
+            }
+
+            var item = ReadFreshItem(worldItem.ItemEntityAddress);
+            if (item == null || !TryDescribeNotableItem(item, out var label))
+            {
+                return;
+            }
+
+            var itemGridPos = entity.TryGetComponent<Render>(out var render)
+                ? new Vector2(render.GridPosition.X, render.GridPosition.Y)
+                : Vector2.Zero;
+            var isNear = hasPlayerPos && Vector2.DistanceSquared(itemGridPos, playerGridPos) <= radiusSq;
+            this.trackedGroundItems[id] = (label, itemGridPos, isNear);
+        }
+
+        private static bool TryDescribeNotableItem(Item item, out string label)
+        {
+            label = string.Empty;
+            var path = item.Path ?? string.Empty;
+            var isUnique = item.TryGetComponent<Mods>(out var mods) && mods.Rarity == Rarity.Unique;
+            var isNotablePath =
+                path.Contains("/Currency/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Maps/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Waystones/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Runes/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/SoulCores/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Omens/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Essences/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Breach/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Expedition/", StringComparison.OrdinalIgnoreCase) ||
+                path.Contains("/Tablet", StringComparison.OrdinalIgnoreCase);
+
+            if (!isUnique && !isNotablePath)
+            {
+                return false;
+            }
+
+            var baseName = item.TryGetComponent<Base>(out var baseComp) ? baseComp.BaseItemName : string.Empty;
+            if (string.IsNullOrWhiteSpace(baseName))
+            {
+                return false;
+            }
+
+            label = isUnique ? $"[U] {baseName.Trim()}" : baseName.Trim();
+            return true;
+        }
+
+        private static Item? ReadFreshItem(IntPtr itemAddress)
+        {
+            if (itemAddress == IntPtr.Zero)
+            {
+                return null;
+            }
+
+            try
+            {
+                return Activator.CreateInstance(
+                    typeof(Item),
+                    BindingFlags.Instance | BindingFlags.NonPublic,
+                    null,
+                    new object[] { itemAddress },
+                    null) as Item;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+}

@@ -75,6 +75,11 @@ namespace GameHelper.Settings
         public bool HideSettingWindowOnStart = false;
 
         /// <summary>
+        ///     Gets or sets a value indicating whether to exclude overlay windows from screen capture (OBS, Discord, screenshots).
+        /// </summary>
+        public bool HideOverlayFromCapture = false;
+
+        /// <summary>
         ///     Gets a value indicating whether to periodically check GitHub for a new release.
         /// </summary>
         public bool CheckForUpdates = true;

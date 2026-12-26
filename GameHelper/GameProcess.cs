@@ -136,6 +136,48 @@ namespace GameHelper
         internal SafeMemoryHandle Handle { get; private set; } = null!;
 
         /// <summary>
+        ///     Reads a single unmanaged value from the attached game process (read-only).
+        /// </summary>
+        public bool TryReadMemory<T>(IntPtr address, out T result)
+            where T : unmanaged
+        {
+            if (this.Handle == null || this.Handle.IsInvalid || this.Handle.IsClosed)
+            {
+                result = default;
+                return false;
+            }
+
+            return this.Handle.TryReadMemory(address, out result);
+        }
+
+        /// <summary>
+        ///     Reads exactly <paramref name="byteCount"/> bytes from the attached game process (read-only).
+        /// </summary>
+        public bool TryReadBytes(IntPtr address, byte[] buffer, int byteCount)
+        {
+            if (this.Handle == null || this.Handle.IsInvalid || this.Handle.IsClosed)
+            {
+                return false;
+            }
+
+            return this.Handle.TryReadBytes(address, buffer, byteCount);
+        }
+
+        /// <summary>
+        ///     Reads <paramref name="buffer"/>.Length unmanaged values from the attached game process (read-only).
+        /// </summary>
+        public bool TryReadMemoryArray<T>(IntPtr address, T[] buffer)
+            where T : unmanaged
+        {
+            if (this.Handle == null || this.Handle.IsInvalid || this.Handle.IsClosed)
+            {
+                return false;
+            }
+
+            return this.Handle.TryReadMemoryArray(address, buffer);
+        }
+
+        /// <summary>
         ///     Closes the handle for the game and releases all the resources.
         /// </summary>
         /// <param name="monitorForNewGame">

@@ -49,22 +49,6 @@ namespace Atlas2
         private const int CandTableEntryStride = 0x44;
         private const int CandTableMaxCandidates = 5;
         private string RitualRollLogPathname => Path.Join(DllDirectory, "config", "ritual_roll_log.jsonl");
-        private static IntPtr Handle;
-        private static int handlePid;
-        private static void EnsureProcessHandle()
-        {
-            int pid = (int)Core.Process.Pid;
-            if (Handle != IntPtr.Zero && handlePid == pid)
-                return;
-            if (Handle != IntPtr.Zero)
-                CloseHandle(Handle);
-            Handle = ProcessMemoryUtilities.Managed.NativeWrapper.OpenProcess(
-                ProcessMemoryUtilities.Native.ProcessAccessFlags.Read, pid);
-            handlePid = pid;
-        }
-
-        [DllImport("kernel32.dll")]
-        private static extern bool CloseHandle(IntPtr handle);
         private string L(string key, string fallback) => PluginText.T(key, fallback);
         private GameHelper.Localization.PluginLocalization Loc => PluginText;
 
@@ -72,8 +56,10 @@ namespace Atlas2
         {
             if (address == IntPtr.Zero || stringLength <= 0)
                 return string.Empty;
-            var bytes = new byte[stringLength * 2];
-            ProcessMemoryUtilities.Managed.NativeWrapper.ReadProcessMemoryArray(Handle, address, bytes);
+            var byteLen = stringLength * 2;
+            var bytes = new byte[byteLen];
+            if (!Core.Process.TryReadMemoryArray(address, bytes))
+                return string.Empty;
             return Encoding.Unicode.GetString(bytes).Split('\0')[0];
         }
 
@@ -82,11 +68,7 @@ namespace Atlas2
             if (address == IntPtr.Zero)
                 return default;
 
-            EnsureProcessHandle();
-            T result = default;
-            ProcessMemoryUtilities.Managed.NativeWrapper.ReadProcessMemory(Handle, address, ref result);
-
-            return result;
+            return Core.Process.TryReadMemory<T>(address, out var result) ? result : default;
         }
 
         private static bool TryVectorCount<T>(in StdVector vector, out int count)
@@ -212,9 +194,8 @@ namespace Atlas2
                 return map;
             int n = (int)(bytes / CandTableEntryStride);
 
-            EnsureProcessHandle();
             byte[] buf = new byte[bytes];
-            if (!ProcessMemoryUtilities.Managed.NativeWrapper.ReadProcessMemoryArray(Handle, begin, buf))
+            if (!Core.Process.TryReadMemoryArray(begin, buf))
                 return map;
 
             bool anyCands = false;
@@ -408,9 +389,8 @@ namespace Atlas2
             long bytes = end.ToInt64() - begin.ToInt64();
             if (bytes <= 0 || bytes % 0x28 != 0 || bytes > 0x28 * 8192L) return stats;
             int n = (int)(bytes / 0x28);
-            EnsureProcessHandle();
             byte[] buf = new byte[bytes];
-            if (!ProcessMemoryUtilities.Managed.NativeWrapper.ReadProcessMemoryArray(Handle, begin, buf))
+            if (!Core.Process.TryReadMemoryArray(begin, buf))
                 return stats;
             for (int e = 0; e < n; e++)
             {

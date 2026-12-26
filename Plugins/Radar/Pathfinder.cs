@@ -23,6 +23,23 @@ namespace Radar
         /// </summary>
         public const float DefaultMaxDistance = 2500f;
 
+        private const int MaxRetainedBufferCapacity = 65_536;
+
+        [ThreadStatic]
+        private static PriorityQueue<long, float>? openSetBuffer;
+
+        [ThreadStatic]
+        private static Dictionary<long, long>? cameFromBuffer;
+
+        [ThreadStatic]
+        private static Dictionary<long, float>? gScoreBuffer;
+
+        private static long PackCoord(int x, int y) => ((long)y << 32) | (uint)x;
+
+        private static int UnpackX(long key) => unchecked((int)(key & 0xFFFFFFFFL));
+
+        private static int UnpackY(long key) => unchecked((int)(key >> 32));
+
         // 8-directional neighbor offsets with movement costs.
         // Orthogonal moves cost 1.0, diagonal moves cost √2 ≈ 1.414.
         private static readonly (int dx, int dy, float cost)[] Neighbors =
@@ -118,13 +135,16 @@ namespace Radar
                 return new List<Vector2> { new(startX, startY) };
             }
 
-            var startKey = (startX, startY);
-            var goalKey = (endX, endY);
+            var startKey = PackCoord(startX, startY);
+            var goalKey = PackCoord(endX, endY);
 
-            // A* data structures
-            var openSet = new PriorityQueue<(int x, int y), float>();
-            var cameFrom = new Dictionary<(int x, int y), (int x, int y)>();
-            var gScore = new Dictionary<(int x, int y), float>();
+            // Reuse thread-local A* scratch buffers to avoid large per-search allocations.
+            var openSet = openSetBuffer ??= new PriorityQueue<long, float>();
+            var cameFrom = cameFromBuffer ??= new Dictionary<long, long>();
+            var gScore = gScoreBuffer ??= new Dictionary<long, float>();
+            openSet.Clear();
+            cameFrom.Clear();
+            gScore.Clear();
 
             float Heuristic(int x, int y)
             {
@@ -138,59 +158,81 @@ namespace Radar
 
             var iterations = 0;
 
-            while (openSet.Count > 0 && iterations < maxIterations)
+            try
             {
-                iterations++;
-                var current = openSet.Dequeue();
-
-                if (current == goalKey)
+                while (openSet.Count > 0 && iterations < maxIterations)
                 {
-                    var rawPath = ReconstructPath(cameFrom, current, startKey);
-                    return SmoothPath(walkableData, bytesPerRow, rawPath, doorOverrides);
-                }
+                    iterations++;
+                    var current = openSet.Dequeue();
 
-                var currentG = gScore[current];
-
-                // Expand neighbors
-                foreach (var (dx, dy, moveCost) in Neighbors)
-                {
-                    var nx = current.x + dx;
-                    var ny = current.y + dy;
-
-                    if (!LineWalker.IsWalkable(walkableData, bytesPerRow, nx, ny, doorOverrides))
+                    if (current == goalKey)
                     {
-                        continue;
+                        var rawPath = ReconstructPath(cameFrom, current, startKey);
+                        return SmoothPath(walkableData, bytesPerRow, rawPath, doorOverrides);
                     }
 
-                    // Corner-cutting prevention:
-                    // Diagonal moves are only allowed if both cardinal neighbors
-                    // adjacent to the corner are also walkable.
-                    // Example: moving to (x+1, y-1) requires (x+1, y) and (x, y-1) walkable.
-                    if (dx != 0 && dy != 0)
+                    var currentX = UnpackX(current);
+                    var currentY = UnpackY(current);
+                    var currentG = gScore[current];
+
+                    // Expand neighbors
+                    foreach (var (dx, dy, moveCost) in Neighbors)
                     {
-                        if (!LineWalker.IsWalkable(walkableData, bytesPerRow, current.x + dx, current.y, doorOverrides) ||
-                            !LineWalker.IsWalkable(walkableData, bytesPerRow, current.x, current.y + dy, doorOverrides))
+                        var nx = currentX + dx;
+                        var ny = currentY + dy;
+
+                        if (!LineWalker.IsWalkable(walkableData, bytesPerRow, nx, ny, doorOverrides))
                         {
                             continue;
                         }
-                    }
 
-                    var neighborKey = (nx, ny);
-                    var tentativeG = currentG + moveCost;
+                        // Corner-cutting prevention:
+                        // Diagonal moves are only allowed if both cardinal neighbors
+                        // adjacent to the corner are also walkable.
+                        // Example: moving to (x+1, y-1) requires (x+1, y) and (x, y-1) walkable.
+                        if (dx != 0 && dy != 0)
+                        {
+                            if (!LineWalker.IsWalkable(walkableData, bytesPerRow, currentX + dx, currentY, doorOverrides) ||
+                                !LineWalker.IsWalkable(walkableData, bytesPerRow, currentX, currentY + dy, doorOverrides))
+                            {
+                                continue;
+                            }
+                        }
 
-                    if (!gScore.TryGetValue(neighborKey, out var existingG) ||
-                        tentativeG < existingG)
-                    {
-                        cameFrom[neighborKey] = current;
-                        gScore[neighborKey] = tentativeG;
-                        var fScore = tentativeG + Heuristic(nx, ny);
-                        openSet.Enqueue(neighborKey, fScore);
+                        var neighborKey = PackCoord(nx, ny);
+                        var tentativeG = currentG + moveCost;
+
+                        if (!gScore.TryGetValue(neighborKey, out var existingG) ||
+                            tentativeG < existingG)
+                        {
+                            cameFrom[neighborKey] = current;
+                            gScore[neighborKey] = tentativeG;
+                            var fScore = tentativeG + Heuristic(nx, ny);
+                            openSet.Enqueue(neighborKey, fScore);
+                        }
                     }
                 }
-            }
 
-            // Path not found (disconnected or exceeded iteration budget)
-            return null;
+                // Path not found (disconnected or exceeded iteration budget)
+                return null;
+            }
+            finally
+            {
+                if (cameFrom.Count > MaxRetainedBufferCapacity ||
+                    gScore.Count > MaxRetainedBufferCapacity ||
+                    openSet.Count > MaxRetainedBufferCapacity)
+                {
+                    openSetBuffer = null;
+                    cameFromBuffer = null;
+                    gScoreBuffer = null;
+                }
+                else
+                {
+                    openSet.Clear();
+                    cameFrom.Clear();
+                    gScore.Clear();
+                }
+            }
         }
 
         /// <summary>
@@ -266,16 +308,16 @@ namespace Radar
         /// producing a forward-ordered list of grid positions.
         /// </summary>
         private static List<Vector2> ReconstructPath(
-            Dictionary<(int x, int y), (int x, int y)> cameFrom,
-            (int x, int y) current,
-            (int x, int y) start)
+            Dictionary<long, long> cameFrom,
+            long current,
+            long start)
         {
-            var path = new List<Vector2> { new(current.x, current.y) };
+            var path = new List<Vector2> { new(UnpackX(current), UnpackY(current)) };
 
             while (current != start)
             {
                 current = cameFrom[current];
-                path.Add(new Vector2(current.x, current.y));
+                path.Add(new Vector2(UnpackX(current), UnpackY(current)));
             }
 
             path.Reverse();
@@ -308,12 +350,10 @@ namespace Radar
                 var farthest = currentIdx + 1;
                 for (var i = rawPath.Count - 1; i > currentIdx; i--)
                 {
-                    var lineResult = LineWalker.CheckLine(
+                    if (LineWalker.IsLineClear(
                         walkableData, bytesPerRow,
                         rawPath[currentIdx], rawPath[i],
-                        doorOverrides);
-
-                    if (lineResult.IsClear)
+                        doorOverrides))
                     {
                         farthest = i;
                         break;

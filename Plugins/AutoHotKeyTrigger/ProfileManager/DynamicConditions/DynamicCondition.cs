@@ -164,7 +164,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
             {
                 var parsingConfig = new ParsingConfig()
                 {
-                    AllowNewToEvaluateAnyType = true,
+                    AllowNewToEvaluateAnyType = false,
                     ResolveTypesBySimpleName = true,
                     AllowEqualsAndToStringMethodsOnObject = true
                 };

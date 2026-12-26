@@ -81,10 +81,21 @@ Plugins\
 The `Plugins` folder should contain the built plugin folders:
 
 ```text
+Plugins\Atlas2\
 Plugins\AutoHotKeyTrigger\
+Plugins\CampaignGuide\
+Plugins\ExpeditionPlanner\
 Plugins\HealthBars\
+Plugins\KillCounter\
+Plugins\LootValue\
+Plugins\PickupHelper\
+Plugins\PlayerBuffBar\
 Plugins\PreloadAlert\
+Plugins\QuickStash\
 Plugins\Radar\
+Plugins\RitualWispAlert\
+Plugins\SekhemaHelper\
+Plugins\TradeAlerts\
 ```
 
 ## Run The Program
@@ -106,17 +117,30 @@ Do not run `Launcher.exe` from `Launcher\bin\...` unless you know what you are d
 
 If the target game is running as administrator, start GameHelper as administrator too. The application manifest requests administrator privileges for the main executable.
 
+To hide the overlay from OBS, Discord, or screenshots, enable **Hide overlay from screen capture (OBS / Discord)** in the overlay settings (`StreamHide` / `WDA_EXCLUDEFROMCAPTURE`).
+
 ## Solution Projects
 
 The Visual Studio solution builds these projects:
 
-- `GameHelper` - main overlay executable.
+- `GameHelper` - main overlay executable (includes `StreamHide` capture exclusion and shared read-only `Core.Process` memory helpers).
 - `GameOffsets` - game offset/native structure definitions.
 - `Launcher` - launcher/update wrapper copied into the main output folder.
-- `AutoHotKeyTrigger` - plugin.
-- `HealthBars` - plugin.
-- `PreloadAlert` - plugin.
-- `Radar` - plugin and plugin assets.
+- `Atlas2` - Atlas map overlay and Ritual planner (uses shared `Core.Process` read-only handle).
+- `AutoHotKeyTrigger` - rule-based trigger plugin (`AllowNewToEvaluateAnyType = false` hardened for dynamic conditions).
+- `CampaignGuide` - read-only PoE 2 campaign zone checklist (Acts 1-3 permanent bonuses and nearby boss indicator).
+- `ExpeditionPlanner` - read-only Expedition explosive chain and remnant route planner with 3D world overlay.
+- `HealthBars` - entity health/ES bar overlay plugin.
+- `KillCounter` - read-only per-map and session kill/pickup tracker with Map-End Summary Card.
+- `LootValue` - ground item pricing and runestone overlay (`poe2scout` / `poe.ninja`).
+- `PickupHelper` - pickup helper plugin.
+- `PlayerBuffBar` - player buff and totem bar plugin.
+- `PreloadAlert` - area preload alert plugin.
+- `QuickStash` - quick stash plugin.
+- `Radar` - map reveal, POIs, and optimized A* pathfinding plugin.
+- `RitualWispAlert` - Ritual wisp alert plugin.
+- `SekhemaHelper` - Trial of the Sekhemas helper (uses shared `Core.Process` read-only handle).
+- `TradeAlerts` - alert-only trade companion (`ws://127.0.0.1:12345-12349/bridge/`) with optional Discord webhook notifications. Load the read-only MV3 browser extension from `GameHelper\bin\<Configuration>\net10.0-windows\win-x64\Plugins\TradeAlerts\Extension\` in Chrome/Edge (no cookies, no auto-buy, no clicking).
 
 Additional folders such as `Plugins/SamplePluginTemplate` and `Plugins/WorldDrawing` are present in the repository but are not included in the solution build by default.
 

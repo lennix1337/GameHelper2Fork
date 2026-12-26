@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "GameHelper2 Trade Alerts (Read-Only)",
+  "version": "1.0.0",
+  "description": "Passively forwards PoE 2 trade search results from open tabs to GameHelper2 on localhost (127.0.0.1). No cookies, no auto-buy, no clicking.",
+  "permissions": [],
+  "host_permissions": [
+    "https://pathofexile2.com/trade/*",
+    "https://www.pathofexile.com/trade2/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pathofexile2.com/trade/*",
+        "https://www.pathofexile.com/trade2/*"
+      ],
+      "js": ["hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://pathofexile2.com/trade/*",
+        "https://www.pathofexile.com/trade2/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}
