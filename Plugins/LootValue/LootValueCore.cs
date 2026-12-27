@@ -86,6 +86,10 @@ namespace LootValue
         private bool arbitrageOwnedOnly;
         private bool arbitrageAffordableOnly = true;
         private int cachedAngeWindowIndex = -1;
+        private int cachedUltimatumWindowIndex = -1;
+        private DateTime nextUltimatumScanUtc = DateTime.MinValue;
+        private bool isUltimatumOpen;
+        private UltimatumAdvice? cachedUltimatumAdvice;
         private string liveAngeMarketRatio = string.Empty;
         private string liveAngeOrderRatio = string.Empty;
         private string liveAngeGoldFee = string.Empty;
@@ -293,6 +297,7 @@ namespace LootValue
             }
 
             ImGui.Checkbox("Ritual EV Calculator (Ex/1k Tribute)", ref this.Settings.ShowRitualEvCalculator);
+            ImGui.Checkbox("Trial of Chaos / Ultimatum EV & Risk Advisor", ref this.Settings.ShowUltimatumAdvisor);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
@@ -555,6 +560,15 @@ namespace LootValue
             if (this.Settings.ShowAlvaArbitrage && (this.isAlvaExchangeOpen || this.showAlvaArbitrageWindow))
             {
                 this.DrawAlvaArbitrageWindow();
+            }
+
+            if (this.Settings.ShowUltimatumAdvisor)
+            {
+                this.ScanUltimatumPanel();
+                if (this.isUltimatumOpen && this.cachedUltimatumAdvice != null)
+                {
+                    this.DrawUltimatumAdvisorOverlay(this.cachedUltimatumAdvice);
+                }
             }
 
             if (this.lastFillToastMs > 0 && Environment.TickCount64 - this.lastFillToastMs < 6000)
@@ -1147,6 +1161,155 @@ namespace LootValue
                     $"ORDEM PREENCHIDA NA ANGE ({this.liveCompletedOrderCount}) — COLETE AGORA!");
                 ImGui.End();
             }
+        }
+
+        private void ScanUltimatumPanel()
+        {
+            var now = DateTime.UtcNow;
+            if (now < this.nextUltimatumScanUtc)
+            {
+                return;
+            }
+
+            this.nextUltimatumScanUtc = now.AddMilliseconds(250);
+            var gameUiAddr = Core.States.InGameStateObject.GameUi.Address;
+            if (!this.TryGetChildren(gameUiAddr, requireVisible: true, out var topKids))
+            {
+                this.isUltimatumOpen = false;
+                return;
+            }
+
+            var winAddr = IntPtr.Zero;
+            if (this.cachedUltimatumWindowIndex >= 0 && this.cachedUltimatumWindowIndex < topKids.Length)
+            {
+                var probe = topKids[this.cachedUltimatumWindowIndex];
+                if (this.ContainsUltimatumTitle(probe))
+                {
+                    winAddr = probe;
+                }
+            }
+
+            if (winAddr == IntPtr.Zero)
+            {
+                for (var i = 0; i < topKids.Length; i++)
+                {
+                    if (this.ContainsUltimatumTitle(topKids[i]))
+                    {
+                        this.cachedUltimatumWindowIndex = i;
+                        winAddr = topKids[i];
+                        break;
+                    }
+                }
+            }
+
+            if (winAddr == IntPtr.Zero)
+            {
+                this.isUltimatumOpen = false;
+                this.cachedUltimatumAdvice = null;
+                return;
+            }
+
+            this.isUltimatumOpen = true;
+            var totalEx = 0.0;
+            if (PluginUiElementReflection.TryGetAbsoluteRect(winAddr, out var wPos, out var wSize))
+            {
+                var slots = this.ScanItemSlots(winAddr, wPos, wSize, out _);
+                foreach (var s in slots)
+                {
+                    if (s.ValueEx > 0) totalEx += s.ValueEx;
+                }
+            }
+
+            var mods = new List<string>();
+            this.CollectUltimatumModTexts(winAddr, 0, mods);
+            this.cachedUltimatumAdvice = UltimatumAdvisor.Evaluate(
+                totalEx,
+                Math.Max(1.0, PoeNinjaPriceFetcher.DivineToExaltedRate),
+                mods);
+        }
+
+        private bool ContainsUltimatumTitle(IntPtr element)
+        {
+            var txt = this.ReadUiElementText(element);
+            if (!string.IsNullOrEmpty(txt) &&
+                (txt.Contains("Trial of Chaos", StringComparison.OrdinalIgnoreCase) ||
+                 txt.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase) ||
+                 txt.Contains("Trialmaster", StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (!this.TryGetChildren(element, requireVisible: true, out var kids)) return false;
+            var lim = Math.Min(kids.Length, 4);
+            for (var i = 0; i < lim; i++)
+            {
+                var kt = this.ReadUiElementText(kids[i]);
+                if (!string.IsNullOrEmpty(kt) &&
+                    (kt.Contains("Trial of Chaos", StringComparison.OrdinalIgnoreCase) ||
+                     kt.Contains("Ultimatum", StringComparison.OrdinalIgnoreCase) ||
+                     kt.Contains("Trialmaster", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void CollectUltimatumModTexts(IntPtr root, int depth, List<string> dest)
+        {
+            if (depth > 4 || dest.Count >= 16 || !this.TryGetChildren(root, requireVisible: true, out var kids))
+            {
+                return;
+            }
+
+            foreach (var k in kids)
+            {
+                if (dest.Count >= 16) break;
+                var t = this.ReadUiElementText(k).Trim();
+                if (t.Length is >= 6 and <= 120 &&
+                    !t.Equals("Trial of Chaos", StringComparison.OrdinalIgnoreCase) &&
+                    !t.Equals("Ultimatum", StringComparison.OrdinalIgnoreCase) &&
+                    !t.Equals("Accept", StringComparison.OrdinalIgnoreCase) &&
+                    !t.Equals("Take", StringComparison.OrdinalIgnoreCase) &&
+                    !t.Equals("Leave", StringComparison.OrdinalIgnoreCase) &&
+                    !t.Equals("Continue", StringComparison.OrdinalIgnoreCase) &&
+                    !dest.Contains(t))
+                {
+                    dest.Add(t);
+                }
+
+                this.CollectUltimatumModTexts(k, depth + 1, dest);
+            }
+        }
+
+        private void DrawUltimatumAdvisorOverlay(UltimatumAdvice advice)
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 128f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.90f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoNav;
+            if (!ImGui.Begin("###UltimatumAdvisor", flags))
+            {
+                ImGui.End();
+                return;
+            }
+
+            var verdictCol = advice.RecommendCashOut
+                ? new Vector4(1f, 0.35f, 0.35f, 1f)
+                : new Vector4(0.35f, 1f, 0.45f, 1f);
+            var verdict = advice.RecommendCashOut
+                ? $"SACAR AGORA (+{advice.TotalRewardDiv:0.2} Div | {advice.TotalRewardEx:0.#} ex)"
+                : $"CONTINUAR (Prêmio: {advice.TotalRewardEx:0.#} ex / {advice.TotalRewardDiv:0.2} Div)";
+            ImGui.PushStyleColor(ImGuiCol.Text, verdictCol);
+            ImGui.TextUnformatted($"Trial of Chaos: {verdict}");
+            ImGui.PopStyleColor();
+            ImGui.TextUnformatted($"Melhor opção [{advice.BestRisk}]: {advice.BestModName}");
+            ImGui.TextDisabled(advice.Reason);
+            ImGui.End();
         }
 
         private void ScanCurrencyExchange()

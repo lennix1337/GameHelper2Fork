@@ -48,6 +48,9 @@ namespace LootValue
         /// <summary>Show Ritual EV calculator (Best Buy / Best Defer / Reroll verdict) above the Ritual reward grid.</summary>
         public bool ShowRitualEvCalculator = true;
 
+        /// <summary>Show the Trial of Chaos / Ultimatum EV &amp; Risk Advisor while the Trialmaster panel is open.</summary>
+        public bool ShowUltimatumAdvisor = true;
+
         /// <summary>Show directional edge arrows for high-value drops (>= HighlightMinEx) off-screen.</summary>
         public bool ShowOffScreenLootArrows = true;
 

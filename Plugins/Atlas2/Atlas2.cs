@@ -523,6 +523,7 @@
                 var routeLabels = new Dictionary<(StdTuple2D<int> Start, StdTuple2D<int> FirstHop),
                     List<(string Text, uint Color)>>();
 
+                int xrayGodNodes = 0;
                 int xraySanctified = 0;
                 int xrayUniqueLineage = 0;
                 int xrayBossExile = 0;
@@ -554,7 +555,8 @@
                     uint xrayColor = 0;
                     if (Settings.ShowFogXRay && !completed && TryGetFogXRayTag(nd, out xrayTag, out xrayColor))
                     {
-                        if (nd.IsSanctified) xraySanctified++;
+                        if (xrayTag is "2x TABLETS" or "RARER CURRENCY" or "GRAND MIRROR" or "MONSTROUS BOX" or "HIVE FORTRESS") xrayGodNodes++;
+                        else if (nd.IsSanctified) xraySanctified++;
                         else if (xrayTag == "BOSS/EXILE") xrayBossExile++;
                         else xrayUniqueLineage++;
                     }
@@ -785,9 +787,14 @@
                     }
                 }
 
-                if (Settings.ShowFogXRay && (xraySanctified > 0 || xrayUniqueLineage > 0 || xrayBossExile > 0))
+                if (Settings.ShowFogXRay && (xrayGodNodes > 0 || xraySanctified > 0 || xrayUniqueLineage > 0 || xrayBossExile > 0))
                 {
-                    var summary = $"Atlas X-Ray: {xraySanctified} Sanctified | {xrayUniqueLineage} Unique/Lineage | {xrayBossExile} Boss/Exile";
+                    var parts = new List<string>(4);
+                    if (xrayGodNodes > 0) parts.Add($"{xrayGodNodes} God-Nodes");
+                    if (xraySanctified > 0) parts.Add($"{xraySanctified} Sanctified");
+                    if (xrayUniqueLineage > 0) parts.Add($"{xrayUniqueLineage} Unique/Lineage");
+                    if (xrayBossExile > 0) parts.Add($"{xrayBossExile} Boss/Exile");
+                    var summary = $"Atlas X-Ray: {string.Join(" | ", parts)}";
                     var sumSize = ImGui.CalcTextSize(summary);
                     var sumPos = new Vector2(panelRect.X + (panelRect.Width - sumSize.X) * 0.5f, panelRect.Y + 12f);
                     var sumPad = new Vector2(8f, 4f);
@@ -811,6 +818,49 @@
         // interval — not every frame. Positions are NOT cached here; they're read live each frame.
         private static bool TryGetFogXRayTag(NodeData nd, out string tag, out uint color)
         {
+            if (nd.ContentDisplay != null)
+            {
+                foreach (var c in nd.ContentDisplay)
+                {
+                    if (c.Contains("Doubles Effect of Tablets", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "2x TABLETS";
+                        color = 0xFF00E5FFu;
+                        return true;
+                    }
+
+                    if (c.Contains("Currency found is replaced", StringComparison.OrdinalIgnoreCase) ||
+                        c.Contains("rarer varieties", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "RARER CURRENCY";
+                        color = 0xFF33FF66u;
+                        return true;
+                    }
+
+                    if (c.Contains("Grand Mirror", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "GRAND MIRROR";
+                        color = 0xFF33DDFFu;
+                        return true;
+                    }
+
+                    if (c.Contains("Monstrous Treasure", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "MONSTROUS BOX";
+                        color = 0xFFFF88FFu;
+                        return true;
+                    }
+
+                    if (c.Contains("Breach Hive Fortress", StringComparison.OrdinalIgnoreCase) ||
+                        c.Contains("Hive Fortress", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "HIVE FORTRESS";
+                        color = 0xFFFF44CCu;
+                        return true;
+                    }
+                }
+            }
+
             if (nd.IsSanctified)
             {
                 tag = "SANCTIFIED";
