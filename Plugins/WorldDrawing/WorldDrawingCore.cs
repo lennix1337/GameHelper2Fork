@@ -18,6 +18,7 @@ namespace WorldDrawing
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
     using GameHelper.Utils;
+    using GameHelper.Ui;
     using GameOffsets.Natives;
     using ImGuiNET;
     using Newtonsoft.Json;
@@ -60,11 +61,29 @@ namespace WorldDrawing
         /// <inheritdoc/>
         public override void DrawSettings()
         {
-            ImGui.TextColored(new Vector4(1f, 0.75f, 0.3f, 1f), "Automacoes (Teclas / Mouse)");
-            ImGui.Checkbox("Auto-Steer Dodge (aperta Space/Dodge sozinho)##UiDodEn", ref this.Settings.AutoSteerDodge);
+            var dodgeLabels = new[] { "Space", "Shift", "Q", "W", "E", "R", "F" };
+            var dodgeVks = new[] { 0x20, 0x10, 0x51, 0x57, 0x45, 0x52, 0x46 };
+            var dIdxCur = Math.Max(0, Array.IndexOf(dodgeVks, this.Settings.UltraInstinctDodgeVk));
+            var burstLabels = new[] { "R", "Q", "E", "T", "F", "1", "2" };
+            var burstVks = new[] { 0x52, 0x51, 0x45, 0x54, 0x46, 0x31, 0x32 };
+            var bIdxCur = Math.Max(0, Array.IndexOf(burstVks, this.Settings.UltraInstinctBurstVk));
+
+            ImGuiTheme.BeginCard(
+                "wd_auto_card",
+                "Automacoes de Combate (Teclas / Mouse)",
+                (this.Settings.AutoSteerDodge || this.Settings.AutoBurstSync) ? "ATIVO" : "DESLIGADO",
+                (this.Settings.AutoSteerDodge || this.Settings.AutoBurstSync) ? ImGuiTheme.Warning : ImGuiTheme.Success);
+
+            ImGuiTheme.ToggleSwitch(
+                "wd_auto_dodge",
+                ref this.Settings.AutoSteerDodge,
+                "Auto-Steer Dodge",
+                "Move o mouse para o SafeSpot e aperta Dodge sozinho em ameacas letais.",
+                dodgeLabels[dIdxCur]);
             if (this.Settings.AutoSteerDodge)
             {
-                ImGui.Indent();
+                ImGui.Indent(24f);
+                ImGui.Spacing();
                 ImGui.Checkbox("Desviar de Boss Unico##UiDodBoss", ref this.Settings.UltraInstinctDodgeOnUniqueBoss);
                 ImGui.SameLine();
                 ImGui.Checkbox("Desviar de Volatile/One-Shot##UiDodVol", ref this.Settings.UltraInstinctDodgeOnOneShotVolatile);
@@ -75,9 +94,7 @@ namespace WorldDrawing
                 ImGui.SliderInt("So desviar se HP <= %##UiHpGate", ref this.Settings.UltraInstinctOnlyWhenHpBelowPct, 20, 100, "%d%%");
                 ImGui.SliderInt("Dodge CD ms##UiDodCd", ref this.Settings.UltraInstinctDodgeCooldownMs, 600, 3000);
 
-                var dodgeLabels = new[] { "Space", "Shift", "Q", "W", "E", "R", "F" };
-                var dodgeVks = new[] { 0x20, 0x10, 0x51, 0x57, 0x45, 0x52, 0x46 };
-                var dIdx = Math.Max(0, Array.IndexOf(dodgeVks, this.Settings.UltraInstinctDodgeVk));
+                var dIdx = dIdxCur;
                 ImGui.SetNextItemWidth(110f);
                 if (ImGui.Combo("Tecla Dodge##UiDodVk", ref dIdx, dodgeLabels, dodgeLabels.Length))
                 {
@@ -93,85 +110,144 @@ namespace WorldDrawing
                         ImGui.TextDisabled($"  {line}");
                     }
                 }
-                ImGui.Unindent();
+                ImGui.Unindent(24f);
             }
 
-            ImGui.Checkbox("Auto Burst Sync (aperta R/Burst quando Boss leva Stun/Freeze/Break)##UiBurEn", ref this.Settings.AutoBurstSync);
+            ImGui.Spacing();
+            ImGui.Separator();
+            ImGui.Spacing();
+
+            ImGuiTheme.ToggleSwitch(
+                "wd_auto_burst",
+                ref this.Settings.AutoBurstSync,
+                "Auto Burst Sync",
+                "Aperta a tecla Burst/Warcry quando um Boss leva Stun, Freeze, Electrocute ou Armour Break.",
+                burstLabels[bIdxCur]);
             if (this.Settings.AutoBurstSync)
             {
-                ImGui.Indent();
+                ImGui.Indent(24f);
+                ImGui.Spacing();
                 ImGui.SliderInt("Burst CD ms##UiBurCd", ref this.Settings.UltraInstinctBurstCooldownMs, 600, 5000);
-                var burstLabels = new[] { "R", "Q", "E", "T", "F", "1", "2" };
-                var burstVks = new[] { 0x52, 0x51, 0x45, 0x54, 0x46, 0x31, 0x32 };
-                var bIdx = Math.Max(0, Array.IndexOf(burstVks, this.Settings.UltraInstinctBurstVk));
+                var bIdx = bIdxCur;
                 ImGui.SetNextItemWidth(110f);
                 if (ImGui.Combo("Tecla Burst##UiBurVk", ref bIdx, burstLabels, burstLabels.Length))
                 {
                     this.Settings.UltraInstinctBurstVk = burstVks[bIdx];
                 }
-                ImGui.Unindent();
+                ImGui.Unindent(24f);
+            }
+            ImGuiTheme.EndCard();
+
+            ImGuiTheme.BeginCard("wd_combat_card", "Alertas & Hitboxes de Combate");
+            ImGuiTheme.ToggleSwitch(
+                "wd_pred_master",
+                ref this.Settings.EnableDodgePredictor,
+                "Enable Boss & Threat Dodge Predictor",
+                "Chave geral dos alertas, hitboxes e telegraphs visuais do WorldDrawing.");
+            ImGui.Spacing();
+
+            if (ImGui.BeginTable("wd_combat_tbl", 2, ImGuiTableFlags.SizingStretchSame))
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Volatile / On-Death timers", ref this.Settings.ShowVolatileTimers);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Boss/Rare telegraphs & cones", ref this.Settings.ShowThreatTelegraphs);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Boss/Rare aim (CurrentAction)", ref this.Settings.ShowBossAimTelegraphs);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Trajetoria de projeteis (CPA)", ref this.Settings.ShowProjectileTrajectories);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Seta SafeSpot (ROLE AQUI)", ref this.Settings.ShowSafeSpotSuggestion);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Loot Shield pos-morte", ref this.Settings.ShowPostDeathLootShield);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Hitboxes GroundEffect (zword)", ref this.Settings.ShowGroundEffectHitboxes);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Debug: path dos Hazards", ref this.Settings.ShowHazardDebugPaths);
+                ImGui.EndTable();
             }
 
-            ImGui.Separator();
-            if (ImGui.CollapsingHeader("Alertas & Hitboxes de Combate##WdComb", ImGuiTreeNodeFlags.DefaultOpen))
+            if (this.Settings.ShowGroundEffectHitboxes)
             {
-                ImGui.Checkbox("Enable Boss & Threat Dodge Predictor", ref this.Settings.EnableDodgePredictor);
-                ImGui.Checkbox("Show Volatile / On-Death hazard circles & age", ref this.Settings.ShowVolatileTimers);
-                ImGui.Checkbox("Show heavy Boss/Rare telegraphs & projectile lines", ref this.Settings.ShowThreatTelegraphs);
-                ImGui.Checkbox("Show exact Boss/Rare aim target (CurrentAction)", ref this.Settings.ShowBossAimTelegraphs);
-                ImGui.Checkbox("Show hostile projectile trajectory rays (CPA)", ref this.Settings.ShowProjectileTrajectories);
-                ImGui.Checkbox("Suggest nearest walkable LoS safe dodge spot", ref this.Settings.ShowSafeSpotSuggestion);
-                ImGui.Checkbox("Show exact GroundEffect hitboxes (zword radius)", ref this.Settings.ShowGroundEffectHitboxes);
-                if (this.Settings.ShowGroundEffectHitboxes)
-                {
-                    ImGui.Indent();
-                    ImGui.Checkbox("Blood / Boss / Void / Lava##GeBoss", ref this.Settings.GroundShowBloodAndBoss);
-                    ImGui.SameLine();
-                    ImGui.Checkbox("Chaos / Caustic / Desecrated##GeChaos", ref this.Settings.GroundShowChaosAndCaustic);
-                    ImGui.Checkbox("Ignited / Burning Ground##GeBurn", ref this.Settings.GroundShowBurningIgnited);
-                    ImGui.SameLine();
-                    ImGui.Checkbox("Shocked / Chilled / Tar (sem dano)##GeUtil", ref this.Settings.GroundShowUtilityShockChill);
-                    ImGui.Unindent();
-                }
-                ImGui.Checkbox("Show Post-Death Loot Shield countdown rings", ref this.Settings.ShowPostDeathLootShield);
-                ImGui.Checkbox("Debug: mostrar path dos Hazards##UiHazDbg", ref this.Settings.ShowHazardDebugPaths);
-                ImGui.SliderFloat("Threat scan radius (grid)", ref this.Settings.ThreatScanRadius, 40f, 150f, "%.0f");
+                ImGui.Indent(16f);
+                ImGui.Checkbox("Blood / Boss / Void / Lava##GeBoss", ref this.Settings.GroundShowBloodAndBoss);
+                ImGui.SameLine();
+                ImGui.Checkbox("Chaos / Caustic / Desecrated##GeChaos", ref this.Settings.GroundShowChaosAndCaustic);
+                ImGui.Checkbox("Ignited / Burning Ground##GeBurn", ref this.Settings.GroundShowBurningIgnited);
+                ImGui.SameLine();
+                ImGui.Checkbox("Shocked / Chilled / Tar (sem dano)##GeUtil", ref this.Settings.GroundShowUtilityShockChill);
+                ImGui.Unindent(16f);
             }
 
-            if (ImGui.CollapsingHeader("HUD Tatico, Bosses & Hit-Lab##WdHud", ImGuiTreeNodeFlags.DefaultOpen))
+            ImGui.Spacing();
+            ImGui.SliderFloat("Threat scan radius (grid)", ref this.Settings.ThreatScanRadius, 40f, 150f, "%.0f");
+            ImGuiTheme.EndCard();
+
+            ImGuiTheme.BeginCard("wd_hud_card", "HUD Tatico, Bosses & Hit-Lab");
+            if (ImGui.BeginTable("wd_hud_tbl", 2, ImGuiTableFlags.SizingStretchSame))
             {
-                ImGui.Checkbox("Show Tactical Combat HUD (DPS / Guard / Boss TTK)", ref this.Settings.ShowCombatHud);
-                ImGui.Checkbox("Show overhead Rare mod tags", ref this.Settings.ShowRareModTags);
-                ImGui.Checkbox("Show Combo WeakAura pill under character", ref this.Settings.ShowComboWeakAura);
-                ImGui.Checkbox("Show Boss Heavy Stun / Freeze / Electrocute buildup", ref this.Settings.ShowBossBuildupBars);
-                ImGui.Checkbox("Show Boss live resistances & Armour", ref this.Settings.ShowBossResists);
-                ImGui.Checkbox("Show Class Tactical HUD (Shadow Stealth / Duelist Stance & Squire)", ref this.Settings.ShowClassTacticalHud);
-                ImGui.Checkbox("Show Pinnacle & Warlord Boss Script Coach", ref this.Settings.ShowPinnacleBossCoach);
-                ImGui.Checkbox("Show rare map preload toast (Exile / Strongbox / Citadel)", ref this.Settings.ShowMapPreloadBanner);
-                ImGui.Checkbox("Show closed Strongbox danger/type pills", ref this.Settings.ShowStrongboxTags);
-                ImGui.Checkbox("Boss Hit-Lab 60Hz Replay Buffer (F10)", ref this.Settings.EnableCombatHitLab);
-                if (this.Settings.EnableCombatHitLab)
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Combat HUD (DPS / Guard / TTK)", ref this.Settings.ShowCombatHud);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Tags de Mods em Rares", ref this.Settings.ShowRareModTags);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Combo WeakAura pill", ref this.Settings.ShowComboWeakAura);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Boss Buildup (Stun/Freeze/Elec)", ref this.Settings.ShowBossBuildupBars);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Boss Resistencias & Armour", ref this.Settings.ShowBossResists);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Class Tactical HUD (Stance/Squire)", ref this.Settings.ShowClassTacticalHud);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Pinnacle Boss Script Coach", ref this.Settings.ShowPinnacleBossCoach);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Map Preload Toast (Exile/Box)", ref this.Settings.ShowMapPreloadBanner);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Strongbox danger/type pills", ref this.Settings.ShowStrongboxTags);
+                ImGui.TableNextColumn();
+                ImGui.Checkbox("Boss Hit-Lab 60Hz (F10)", ref this.Settings.EnableCombatHitLab);
+                ImGui.EndTable();
+            }
+
+            if (this.Settings.EnableCombatHitLab)
+            {
+                if (ImGui.SmallButton("Abrir Hit-Lab (F10)##OpenHL"))
                 {
-                    ImGui.SameLine();
-                    if (ImGui.SmallButton("Abrir Hit-Lab (F10)##OpenHL"))
-                    {
-                        this.hitLab.ToggleWindowWithCapture();
-                    }
+                    this.hitLab.ToggleWindowWithCapture();
                 }
             }
+            ImGuiTheme.EndCard();
 
             if (ImGui.CollapsingHeader("Conquerors 1.0 (War-Table)##WdConq"))
             {
-                ImGui.Checkbox("Conquerors 1.0 War-Table HUD (Army Power + Commanders)", ref this.Settings.EnableConquerorsGuard);
+                ImGuiTheme.BeginCard("wd_conq_card");
+                ImGuiTheme.ToggleSwitch("wd_conq_en", ref this.Settings.EnableConquerorsGuard, "Conquerors 1.0 War-Table HUD (Army Power + Commanders)");
                 if (this.Settings.EnableConquerorsGuard)
                 {
                     ImGui.SliderInt("Safe Army Power Cap (5-battle avg)", ref this.Settings.ConquerorsSafePowerCap, 2000, 15000);
                     ImGui.Checkbox("Tag priority Ranged units during Sieges", ref this.Settings.ShowSiegeRangedPriority);
                 }
+                ImGuiTheme.EndCard();
             }
 
-            ImGui.Separator();
             ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
+            ImGui.SameLine();
             if (ImGui.SmallButton("Reset perf peak##WdPerf"))
             {
                 this.peakDrawMs = 0;

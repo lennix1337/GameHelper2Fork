@@ -29,9 +29,13 @@ namespace GameHelper.Settings
         private static Vector4 color = new(1f, 1f, 0f, 1f);
         private static bool isOverlayRunningLocal = true;
         private static bool isSettingsWindowVisible = true;
+        private const string QuickControlPageId = "core:quick";
         private const string GeneralPageId = "core:general";
         private const string PluginManagerPageId = "core:plugins";
-        private static string selectedSettingsPage = PluginManagerPageId;
+        private static string selectedSettingsPage = QuickControlPageId;
+        private static string globalSearchQuery = string.Empty;
+        private static SearchFilter activeSearchFilter = SearchFilter.All;
+        private static bool focusSearchNextFrame;
         private static string pluginReloadStatus = string.Empty;
 
         private static EntityFilterType efilterType = EntityFilterType.PATH;
@@ -97,8 +101,10 @@ namespace GameHelper.Settings
             var enabledPlugins = PManager.Plugins.Where(container => container.Metadata.Enable).ToList();
             EnsureSelectedSettingsPage(enabledPlugins);
 
+            DrawTopSearchAndSafetyBar(enabledPlugins);
+
             var availableWidth = ImGui.GetContentRegionAvail().X;
-            var sidebarWidth = Math.Clamp(availableWidth * 0.24f, 190f, 280f);
+            var sidebarWidth = Math.Clamp(availableWidth * 0.23f, 210f, 260f);
 
             if (ImGui.BeginChild("SettingsSidebar", new Vector2(sidebarWidth, 0), ImGuiChildFlags.Borders))
             {
@@ -116,23 +122,125 @@ namespace GameHelper.Settings
             ImGui.EndChild();
         }
 
+        private static void DrawTopSearchAndSafetyBar(IReadOnlyCollection<PluginContainer> enabledPlugins)
+        {
+            var hasQueryOrFilter = !string.IsNullOrWhiteSpace(globalSearchQuery) || activeSearchFilter != SearchFilter.All;
+            var ro = Core.GHSettings.ReadOnlyMode;
+            var roText = ro ? "MODO SEGURO: ON" : "MODO SEGURO: OFF";
+            var roW = ImGui.CalcTextSize(roText).X + 26f;
+            var clearW = hasQueryOrFilter ? ImGui.CalcTextSize("Limpar").X + 22f : 0f;
+            var availW = ImGui.GetContentRegionAvail().X;
+            var searchW = MathF.Max(180f, availW - roW - clearW - (hasQueryOrFilter ? 18f : 10f));
+
+            ImGui.SetNextItemWidth(searchW);
+            if (focusSearchNextFrame)
+            {
+                ImGui.SetKeyboardFocusHere();
+                focusSearchNextFrame = false;
+            }
+
+            ImGui.InputTextWithHint(
+                "##GlobalSettingsSearch",
+                "Buscar config em todos os plugins (ex: dodge, burst, vendor, f3, ground)... [Ctrl+F]",
+                ref globalSearchQuery,
+                128);
+
+            if (hasQueryOrFilter)
+            {
+                ImGui.SameLine(0f, 8f);
+                if (ImGui.Button("Limpar##ClearGlobalSearch"))
+                {
+                    globalSearchQuery = string.Empty;
+                    activeSearchFilter = SearchFilter.All;
+                }
+            }
+
+            ImGui.SameLine(0f, 10f);
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameRounding, 12f);
+            ImGui.PushStyleVar(ImGuiStyleVar.FrameBorderSize, 1f);
+            if (ro)
+            {
+                ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.92f, 0.34f, 0.38f, 0.25f));
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.92f, 0.34f, 0.38f, 0.38f));
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.92f, 0.34f, 0.38f, 0.48f));
+                ImGui.PushStyleColor(ImGuiCol.Border, ImGuiTheme.Danger);
+                ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.Danger);
+            }
+            else
+            {
+                ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.16f, 0.18f, 0.24f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.22f, 0.25f, 0.33f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.ButtonActive, new Vector4(0.26f, 0.30f, 0.40f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Border, new Vector4(0.32f, 0.36f, 0.46f, 0.8f));
+                ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.TextMuted);
+            }
+
+            if (ImGui.Button($"{roText}##TopRoPill", new Vector2(roW, 0f)))
+            {
+                Core.GHSettings.ReadOnlyMode = !ro;
+                CoroutineHandler.RaiseEvent(GameHelperEvents.TimeToSaveAllSettings);
+            }
+
+            if (ImGui.IsItemHovered())
+            {
+                ImGui.SetTooltip("ReadOnlyMode: bloqueia TODO input simulado de mouse/teclado globalmente.");
+            }
+
+            ImGui.PopStyleColor(5);
+            ImGui.PopStyleVar(2);
+
+            // Quick filter chips row
+            void Chip(string label, SearchFilter f)
+            {
+                if (ImGuiTheme.FilterChip($"{label}##Chip_{f}", activeSearchFilter == f))
+                {
+                    activeSearchFilter = (activeSearchFilter == f && f != SearchFilter.All) ? SearchFilter.All : f;
+                }
+            }
+
+            Chip("Todas", SearchFilter.All);
+            ImGui.SameLine(0f, 6f);
+            Chip("Automacoes", SearchFilter.Automations);
+            ImGui.SameLine(0f, 6f);
+            Chip("Combate", SearchFilter.Combat);
+            ImGui.SameLine(0f, 6f);
+            Chip("Loot", SearchFilter.Loot);
+            ImGui.SameLine(0f, 6f);
+            Chip("Ligadas (ON)", SearchFilter.EnabledOnly);
+            ImGui.SameLine(0f, 6f);
+            Chip("Desligadas (OFF)", SearchFilter.DisabledOnly);
+
+            if (hasQueryOrFilter)
+            {
+                var count = SettingsSearchEngine.CountMatches(enabledPlugins, globalSearchQuery, activeSearchFilter);
+                ImGui.SameLine(0f, 10f);
+                ImGuiTheme.Badge($"{count} encontrado(s)", count > 0 ? ImGuiTheme.Accent : ImGuiTheme.Warning);
+            }
+
+            ImGui.Spacing();
+        }
+
         /// <summary>
         ///     Draws the left navigation for core settings and enabled plugin settings.
         /// </summary>
         private static void DrawSettingsNavigation(IReadOnlyCollection<PluginContainer> enabledPlugins)
         {
             ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.TextMuted);
-            ImGui.Text(L.T("settings.navigation.core", "Core"));
+            ImGui.TextUnformatted("CONTROLE");
             ImGui.PopStyleColor();
+            ImGui.Spacing();
 
+            DrawNavigationItem(QuickControlPageId, "Painel Rapido");
             DrawNavigationItem(GeneralPageId, L.T("settings.tabs.general", "General"));
             DrawNavigationItem(PluginManagerPageId, L.T("settings.tabs.plugins", "Plugins"));
 
+            ImGui.Spacing();
             ImGui.Separator();
             ImGui.Spacing();
             ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.TextMuted);
-            ImGui.Text(L.T("settings.navigation.plugin_settings", "Plugin Settings"));
+            ImGui.TextUnformatted($"PLUGINS ATIVOS ({enabledPlugins.Count})");
             ImGui.PopStyleColor();
+            ImGui.Spacing();
 
             if (enabledPlugins.Count == 0)
             {
@@ -148,26 +256,66 @@ namespace GameHelper.Settings
 
         private static void DrawNavigationItem(string pageId, string label)
         {
-            var selected = selectedSettingsPage == pageId;
+            var isSearching = !string.IsNullOrWhiteSpace(globalSearchQuery) || activeSearchFilter != SearchFilter.All;
+            var selected = !isSearching && selectedSettingsPage == pageId;
+            var rowPos = ImGui.GetCursorScreenPos();
+            var rowH = ImGui.GetTextLineHeightWithSpacing() + 4f;
+
             if (selected)
             {
-                ImGui.PushStyleColor(ImGuiCol.Header, ImGuiTheme.AccentMuted);
-                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.98f, 0.99f, 1f, 1f));
+                ImGui.PushStyleColor(ImGuiCol.Header, new Vector4(ImGuiTheme.Accent.X, ImGuiTheme.Accent.Y, ImGuiTheme.Accent.Z, 0.22f));
+                ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.TextBright);
             }
 
-            if (ImGui.Selectable($"{label}##nav_{pageId}", selected))
+            ImGui.SetCursorPosX(ImGui.GetCursorPosX() + 6f);
+            if (ImGui.Selectable($"{label}##nav_{pageId}", selected, ImGuiSelectableFlags.None, new Vector2(0f, rowH)))
             {
                 selectedSettingsPage = pageId;
+                globalSearchQuery = string.Empty;
+                activeSearchFilter = SearchFilter.All;
             }
 
             if (selected)
             {
+                ImGui.GetWindowDrawList().AddRectFilled(
+                    new Vector2(rowPos.X, rowPos.Y + 2f),
+                    new Vector2(rowPos.X + 3.5f, rowPos.Y + rowH - 2f),
+                    ImGui.GetColorU32(ImGuiTheme.Accent),
+                    2f);
                 ImGui.PopStyleColor(2);
             }
         }
 
         private static void DrawSelectedSettingsPage(IReadOnlyCollection<PluginContainer> enabledPlugins)
         {
+            if (!string.IsNullOrWhiteSpace(globalSearchQuery) || activeSearchFilter != SearchFilter.All)
+            {
+                SettingsSearchEngine.DrawSearchResults(
+                    enabledPlugins,
+                    globalSearchQuery,
+                    activeSearchFilter,
+                    targetPageId =>
+                    {
+                        selectedSettingsPage = targetPageId;
+                        globalSearchQuery = string.Empty;
+                        activeSearchFilter = SearchFilter.All;
+                    });
+                return;
+            }
+
+            if (selectedSettingsPage == QuickControlPageId)
+            {
+                SettingsSearchEngine.DrawQuickControlCenter(
+                    enabledPlugins,
+                    targetPageId =>
+                    {
+                        selectedSettingsPage = targetPageId;
+                        globalSearchQuery = string.Empty;
+                        activeSearchFilter = SearchFilter.All;
+                    });
+                return;
+            }
+
             if (selectedSettingsPage == GeneralPageId)
             {
                 DrawCoreSettings();
@@ -192,20 +340,29 @@ namespace GameHelper.Settings
                 return;
             }
 
-            selectedSettingsPage = PluginManagerPageId;
-            DrawPluginManager();
+            selectedSettingsPage = QuickControlPageId;
+            SettingsSearchEngine.DrawQuickControlCenter(
+                enabledPlugins,
+                targetPageId =>
+                {
+                    selectedSettingsPage = targetPageId;
+                    globalSearchQuery = string.Empty;
+                    activeSearchFilter = SearchFilter.All;
+                });
         }
 
         private static void EnsureSelectedSettingsPage(IReadOnlyCollection<PluginContainer> enabledPlugins)
         {
-            if (selectedSettingsPage == GeneralPageId || selectedSettingsPage == PluginManagerPageId)
+            if (selectedSettingsPage == QuickControlPageId ||
+                selectedSettingsPage == GeneralPageId ||
+                selectedSettingsPage == PluginManagerPageId)
             {
                 return;
             }
 
             if (!enabledPlugins.Any(container => selectedSettingsPage == PluginPageId(container.Name)))
             {
-                selectedSettingsPage = PluginManagerPageId;
+                selectedSettingsPage = QuickControlPageId;
             }
         }
 
@@ -306,17 +463,18 @@ namespace GameHelper.Settings
 
             if (!ImGui.BeginTable(
                 "pluginTable",
-                4,
+                5,
                 ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersOuter | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.ScrollY,
                 new Vector2(0, 0)))
             {
                 return;
             }
 
-            ImGui.TableSetupColumn(L.T("settings.plugin.column.plugin", "Plugin"), ImGuiTableColumnFlags.WidthStretch, 0.45f);
-            ImGui.TableSetupColumn(L.T("settings.plugin.column.description", "Description"), ImGuiTableColumnFlags.WidthStretch, 1.0f);
-            ImGui.TableSetupColumn(L.T("settings.plugin.column.status", "Status"), ImGuiTableColumnFlags.WidthFixed, 70f);
-            ImGui.TableSetupColumn(L.T("settings.plugin.column.enable", "Enable"), ImGuiTableColumnFlags.WidthFixed, 60f);
+            ImGui.TableSetupColumn(L.T("settings.plugin.column.plugin", "Plugin"), ImGuiTableColumnFlags.WidthStretch, 0.42f);
+            ImGui.TableSetupColumn(L.T("settings.plugin.column.description", "Description"), ImGuiTableColumnFlags.WidthStretch, 0.95f);
+            ImGui.TableSetupColumn(L.T("settings.plugin.column.status", "Status"), ImGuiTableColumnFlags.WidthFixed, 76f);
+            ImGui.TableSetupColumn(L.T("settings.plugin.column.enable", "Enable"), ImGuiTableColumnFlags.WidthFixed, 58f);
+            ImGui.TableSetupColumn("Abrir", ImGuiTableColumnFlags.WidthFixed, 66f);
             ImGui.TableHeadersRow();
 
             foreach (var container in PManager.Plugins)
@@ -324,7 +482,9 @@ namespace GameHelper.Settings
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
                 ImGui.AlignTextToFramePadding();
-                ImGui.Text(container.Name);
+                ImGui.PushStyleColor(ImGuiCol.Text, container.Metadata.Enable ? ImGuiTheme.TextBright : ImGuiTheme.TextMuted);
+                ImGui.TextUnformatted(container.Name);
+                ImGui.PopStyleColor();
 
                 ImGui.TableNextColumn();
                 ImGui.AlignTextToFramePadding();
@@ -346,23 +506,33 @@ namespace GameHelper.Settings
                 ImGui.AlignTextToFramePadding();
                 if (container.Metadata.Enable)
                 {
-                    ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.Success);
-                    ImGui.Text(L.T("settings.plugin.status.active", "Active"));
-                    ImGui.PopStyleColor();
+                    ImGuiTheme.Badge("ATIVO", ImGuiTheme.Success);
                 }
                 else
                 {
-                    ImGui.PushStyleColor(ImGuiCol.Text, ImGuiTheme.TextMuted);
-                    ImGui.Text(L.T("settings.plugin.status.off", "Off"));
-                    ImGui.PopStyleColor();
+                    ImGuiTheme.Badge("OFF", ImGuiTheme.TextMuted);
                 }
 
                 ImGui.TableNextColumn();
-                ImGui.AlignTextToFramePadding();
                 var enabled = container.Metadata.Enable;
-                if (ImGui.Checkbox($"##enable_{container.Name}", ref enabled))
+                if (ImGuiTheme.ToggleSwitch($"enable_{container.Name}", ref enabled))
                 {
                     SetPluginEnabled(container, enabled);
+                }
+
+                ImGui.TableNextColumn();
+                if (container.Metadata.Enable)
+                {
+                    if (ImGui.SmallButton($"Config##cfg_{container.Name}"))
+                    {
+                        selectedSettingsPage = PluginPageId(container.Name);
+                        globalSearchQuery = string.Empty;
+                        activeSearchFilter = SearchFilter.All;
+                    }
+                }
+                else
+                {
+                    ImGui.TextDisabled("-");
                 }
             }
 
@@ -1051,7 +1221,12 @@ namespace GameHelper.Settings
                     continue;
                 }
 
-                ImGui.SetNextWindowSizeConstraints(new Vector2(800, 600), Vector2.One * float.MaxValue);
+                if (ImGui.GetIO().KeyCtrl && ImGui.IsKeyPressed(ImGuiKey.F, false))
+                {
+                    focusSearchNextFrame = true;
+                }
+
+                ImGui.SetNextWindowSizeConstraints(new Vector2(920, 640), Vector2.One * float.MaxValue);
                 var isMainMenuExpanded = ImGui.Begin(
                     $"{L.F("settings.window.title", "Game Overlay Settings [ {0} ]", Core.GetVersion())}###GameOverlaySettings",
                     ref isOverlayRunningLocal,

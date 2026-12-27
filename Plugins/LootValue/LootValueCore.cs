@@ -20,6 +20,7 @@ namespace LootValue
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
     using GameHelper.Utils;
+    using GameHelper.Ui;
     using GameOffsets.Natives;
     using GameOffsets.Objects.UiElement;
     using ImGuiNET;
@@ -415,34 +416,77 @@ namespace LootValue
             ImGui.Checkbox("63-Notable Jewel Socket & Time-Lost Optimizer", ref this.Settings.ShowJewelSocketOptimizer);
             ImGui.Checkbox("Async Merchant Tab Undercut & Sniper Radar", ref this.Settings.ShowMerchantTabRadar);
             ImGui.Checkbox("In-Game Mini-PoB Hover Delta (EHP / Caps / Spirit)", ref this.Settings.ShowMiniPobHover);
-            if (ImGui.CollapsingHeader("Automacoes (Ligar / Desligar)##LvAutoToggle", ImGuiTreeNodeFlags.DefaultOpen))
+            var lvActiveAutos = (this.Settings.EnableBulkRoller ? 1 : 0) +
+                                (this.Settings.EnableAutoVendor ? 1 : 0) +
+                                (this.Settings.EnableAutoCraft ? 1 : 0) +
+                                (this.Settings.EnableAngeAutoTrader ? 1 : 0);
+            ImGuiTheme.BeginCard(
+                "lv_auto_card",
+                "Automacoes (Ligar / Desligar)",
+                $"{lvActiveAutos}/4 ATIVAS",
+                lvActiveAutos > 0 ? ImGuiTheme.Warning : ImGuiTheme.Success);
+
+            ImGuiTheme.ToggleSwitch(
+                "lv_bulk_panel",
+                ref this.Settings.ShowBulkAutomationPanel,
+                "Painel flutuante Bulk Tools",
+                "Mostra a janela de Auto-Vendor e Bulk Roller ao abrir Stash ou Inventario.");
+            ImGui.Spacing();
+
+            if (ImGuiTheme.ToggleSwitch(
+                "lv_bulk_roller",
+                ref this.Settings.EnableBulkRoller,
+                "Bulk Waystone / Tablet Roller",
+                "Rola mapas/tablets em lote usando Wisdom, Alch, Exalt, Chaos e Vaal.",
+                this.Settings.BulkRollerHotKey.ToString()) && !this.Settings.EnableBulkRoller)
             {
-                ImGui.Checkbox("Painel flutuante Bulk Tools (Stash/Inventario)##CfgBulkShow", ref this.Settings.ShowBulkAutomationPanel);
-                if (ImGui.Checkbox("Bulk Waystone/Tablet Roller (Hotkey F3)##CfgBrEn", ref this.Settings.EnableBulkRoller) && !this.Settings.EnableBulkRoller)
-                {
-                    this.bulkRoller.Stop();
-                }
-
-                if (ImGui.Checkbox("Auto-Vendor / Disenchant Lixo (Hotkey F6)##CfgAvEn", ref this.Settings.EnableAutoVendor) && !this.Settings.EnableAutoVendor)
-                {
-                    this.autoVendor.Stop();
-                }
-
-                if (ImGui.Checkbox("Auto-Craft 60Hz (Hotkey F8 no Craft Coach)##CfgAcEn", ref this.Settings.EnableAutoCraft) && !this.Settings.EnableAutoCraft)
-                {
-                    this.autoCraft.Stop();
-                }
-
-                if (ImGui.Checkbox("Ange Auto-Trader / Market Maker (Hotkey F9)##CfgAnEn", ref this.Settings.EnableAngeAutoTrader) && !this.Settings.EnableAngeAutoTrader)
-                {
-                    this.angeAuto.Stop();
-                }
-
-                if (ImGui.Checkbox("Voice Callouts (Windows TTS)##CfgVc", ref this.Settings.EnableVoiceCallouts))
-                {
-                    GameHelper.Utils.VoiceCalloutEngine.Enabled = this.Settings.EnableVoiceCallouts;
-                }
+                this.bulkRoller.Stop();
             }
+            ImGui.Spacing();
+
+            if (ImGuiTheme.ToggleSwitch(
+                "lv_auto_vendor",
+                ref this.Settings.EnableAutoVendor,
+                "Auto-Vendor / Disenchant Lixo",
+                "Move/vende itens lixo protegendo itens valiosos, Quality e 2 primeiras colunas.",
+                this.Settings.VendorHotKey.ToString()) && !this.Settings.EnableAutoVendor)
+            {
+                this.autoVendor.Stop();
+            }
+            ImGui.Spacing();
+
+            if (ImGuiTheme.ToggleSwitch(
+                "lv_auto_craft",
+                ref this.Settings.EnableAutoCraft,
+                "Auto-Craft 60Hz",
+                "Aplica orbs automaticamente no item travado dentro do Craft Coach.",
+                "F8") && !this.Settings.EnableAutoCraft)
+            {
+                this.autoCraft.Stop();
+            }
+            ImGui.Spacing();
+
+            if (ImGuiTheme.ToggleSwitch(
+                "lv_ange_auto",
+                ref this.Settings.EnableAngeAutoTrader,
+                "Ange Auto-Trader / Market Maker",
+                "Executa fila de ordens e market maker no Currency Exchange da Ange.",
+                "F9") && !this.Settings.EnableAngeAutoTrader)
+            {
+                this.angeAuto.Stop();
+            }
+            ImGui.Spacing();
+
+            if (ImGuiTheme.ToggleSwitch(
+                "lv_voice_tts",
+                ref this.Settings.EnableVoiceCallouts,
+                "Voice Callouts (Windows TTS)",
+                "Fala alertas importantes em voz alta usando sintetizador do Windows.",
+                "TTS"))
+            {
+                GameHelper.Utils.VoiceCalloutEngine.Enabled = this.Settings.EnableVoiceCallouts;
+            }
+            ImGuiTheme.EndCard();
 
             var safeHkLabels = new[] { "F2", "F3", "F4", "F6", "F7", "F8", "Insert", "Home", "End" };
             var safeHkValues = new[] { VK.F2, VK.F3, VK.F4, VK.F6, VK.F7, VK.F8, VK.INSERT, VK.HOME, VK.END };
@@ -3586,6 +3630,10 @@ namespace LootValue
                 {
                     ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), "ReadOnlyMode ativo — input bloqueado.");
                 }
+                else if (!this.Settings.EnableAutoCraft)
+                {
+                    ImGui.TextDisabled("Auto-Craft desligado (ligue em F12 -> LootValue)");
+                }
                 else if (this.autoCraft.IsRunning)
                 {
                     if (ImGui.Button("PARAR (ESC / F8)##AcStop", new Vector2(-1f, 0f)))
@@ -4272,6 +4320,10 @@ namespace LootValue
             if (Core.GHSettings.ReadOnlyMode)
             {
                 ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), "ReadOnlyMode ativo — execução bloqueada.");
+            }
+            else if (!this.Settings.EnableAngeAutoTrader)
+            {
+                ImGui.TextDisabled("Ange Auto-Trader desligado (ligue em F12 -> LootValue)");
             }
             else if (this.angeAuto.IsRunning)
             {
