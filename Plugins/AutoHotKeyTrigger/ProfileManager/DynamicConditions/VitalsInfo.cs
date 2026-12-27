@@ -28,6 +28,11 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         public IVital Mana { get; }
 
         /// <summary>
+        ///     Ward / Guard information
+        /// </summary>
+        public IVital Ward { get; }
+
+        /// <summary>
         ///     Creates a new instance
         /// </summary>
         /// <param name="lifeComponent">Source data for the structure</param>
@@ -36,6 +41,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
             this.HP = Vital.From(lifeComponent.Health);
             this.ES = Vital.From(lifeComponent.EnergyShield);
             this.Mana = Vital.From(lifeComponent.Mana);
+            this.Ward = Vital.From(lifeComponent.Ward);
         }
     }
 }

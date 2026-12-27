@@ -23,5 +23,10 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions.Interface
         ///     Mana information
         /// </summary>
         IVital Mana { get; }
+
+        /// <summary>
+        ///     Ward / Guard information
+        /// </summary>
+        IVital Ward { get; }
     }
 }
