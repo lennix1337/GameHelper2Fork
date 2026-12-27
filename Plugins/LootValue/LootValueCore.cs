@@ -43,7 +43,9 @@ namespace LootValue
         private const int CurrentLeagueMigrationVersion = 2;
         // PoE 0.5.5 shifted the UiElement tail (including the slot item pointer) by -0x18.
         private const int UiElementItemAddressOffset = 0x4E0;
-        private static readonly int[] CurrencyExchangeRootPath = { 114, 20, 6 };
+        // PoE2 live-verified Ange Currency Exchange window & item-picker paths (previously [114] was Reclaim MTX).
+        private static readonly int[] CurrencyExchangeWindowPath = { 125 };
+        private static readonly int[] CurrencyExchangePickerSubPath = { 21, 6 };
         private static readonly int[] RitualRewardGridPath = { 80, 13 };
 
         private readonly List<LootLabel> cachedLabels = new();
@@ -83,6 +85,12 @@ namespace LootValue
         private bool showAlvaArbitrageWindow;
         private bool arbitrageOwnedOnly;
         private bool arbitrageAffordableOnly = true;
+        private int cachedAngeWindowIndex = -1;
+        private string liveAngeMarketRatio = string.Empty;
+        private string liveAngeOrderRatio = string.Empty;
+        private string liveAngeGoldFee = string.Empty;
+        private string liveAngeOrdersText = string.Empty;
+        private double liveAngeSpreadPct;
         private CachedRitualOverlayPlan? cachedRitualPlan;
         private IntPtr craftCoachItemAddr;
         private bool craftCoachOpen;
@@ -278,8 +286,8 @@ namespace LootValue
             }
 
             ImGui.Separator();
-            ImGui.Text("Alva Currency Exchange Arbitrage");
-            ImGui.Checkbox("Auto-open Arbitrage Scanner at Alva", ref this.Settings.ShowAlvaArbitrage);
+            ImGui.Text("Ange Currency Exchange Arbitrage");
+            ImGui.Checkbox("Auto-open Arbitrage Scanner at Ange", ref this.Settings.ShowAlvaArbitrage);
             ImGui.SameLine();
             if (ImGui.SmallButton("Toggle Scanner##LvArbToggle"))
             {
@@ -502,7 +510,7 @@ namespace LootValue
                 this.DrawItemSlotValues();
             }
 
-            if (this.Settings.ShowCurrencyExchangeOverlay)
+            if (this.Settings.ShowCurrencyExchangeOverlay || this.Settings.ShowAlvaArbitrage)
             {
                 this.DrawCurrencyExchangeValues();
             }
@@ -909,28 +917,129 @@ namespace LootValue
             }
         }
 
+        private IntPtr ResolveAngeWindowAddress(IntPtr gameUiAddress)
+        {
+            if (gameUiAddress == IntPtr.Zero || !this.TryGetChildren(gameUiAddress, requireVisible: false, out var topKids))
+            {
+                return IntPtr.Zero;
+            }
+
+            bool MatchesWindowTitle(IntPtr candidate)
+            {
+                if (!this.TryGetChildren(candidate, requireVisible: false, out var kids) || kids.Length <= 1) return false;
+                if (!this.TryGetChildren(kids[1], requireVisible: false, out var titleKids) || titleKids.Length <= 1) return false;
+                return string.Equals(this.ReadUiElementText(titleKids[1]).Trim(), "Currency Exchange", StringComparison.OrdinalIgnoreCase);
+            }
+
+            var preferredIdx = this.cachedAngeWindowIndex >= 0 ? this.cachedAngeWindowIndex : CurrencyExchangeWindowPath[0];
+            if (preferredIdx >= 0 && preferredIdx < topKids.Length && MatchesWindowTitle(topKids[preferredIdx]))
+            {
+                return topKids[preferredIdx];
+            }
+
+            for (var i = 0; i < topKids.Length; i++)
+            {
+                if (MatchesWindowTitle(topKids[i]))
+                {
+                    this.cachedAngeWindowIndex = i;
+                    return topKids[i];
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private static bool TryParseRatioPair(string text, out double ratio)
+        {
+            ratio = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            var m = Regex.Match(text, @"\{?([0-9]+(?:\.[0-9]+)?)\}?\s*:\s*\{?([0-9]+(?:\.[0-9]+)?)\}?");
+            if (!m.Success) return false;
+            if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var a) &&
+                double.TryParse(m.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var b) &&
+                a > 0 && b > 0)
+            {
+                ratio = b / a;
+                return true;
+            }
+
+            return false;
+        }
+
         private void ScanCurrencyExchange()
         {
             this.cachedExchangeLabels.Clear();
             this.ownedAlvaStacks.Clear();
-            var root = this.ResolveUiPath(Core.States.InGameStateObject.GameUi.Address, CurrencyExchangeRootPath);
-            if (root == IntPtr.Zero || !this.TryGetVisibleChildren(root, out var rootChildren) || rootChildren.Length <= 1)
-            {
-                this.isAlvaExchangeOpen = false;
-                return;
-            }
+            this.liveAngeMarketRatio = string.Empty;
+            this.liveAngeOrderRatio = string.Empty;
+            this.liveAngeGoldFee = string.Empty;
+            this.liveAngeOrdersText = string.Empty;
+            this.liveAngeSpreadPct = 0;
 
-            // [114][20][6][1] is the complete item list. Its visibility is the reliable signal that
-            // Currency Exchange is open; only categories enabled by the selected tab are visible below it.
-            var listAddress = rootChildren[1];
-            if (!this.TryGetVisibleChildren(listAddress, out var categoryAddresses))
+            var angeWindow = this.ResolveAngeWindowAddress(Core.States.InGameStateObject.GameUi.Address);
+            if (angeWindow == IntPtr.Zero || !this.TryReadUi(angeWindow, out var winOff) || !UiElementBaseFuncs.IsVisibleChecker(winOff.Flags))
             {
                 this.isAlvaExchangeOpen = false;
                 return;
             }
 
             this.isAlvaExchangeOpen = true;
-            if (!PluginUiElementReflection.TryGetAbsoluteRect(root, out var viewportPosition, out var viewportSize)) return;
+
+            if (this.TryGetChildren(angeWindow, requireVisible: false, out var winKids))
+            {
+                if (winKids.Length > 12)
+                {
+                    this.liveAngeOrderRatio = this.ReadUiElementText(winKids[12]).Trim();
+                }
+
+                if (winKids.Length > 14)
+                {
+                    var rawMarket = this.ReadUiElementText(winKids[14]);
+                    var mm = Regex.Match(rawMarket, @"\{([^}]+)\}\s*:\s*\{([^}]+)\}");
+                    if (mm.Success)
+                    {
+                        this.liveAngeMarketRatio = $"{mm.Groups[1].Value} : {mm.Groups[2].Value}";
+                    }
+                }
+
+                if (winKids.Length > 15)
+                {
+                    var rawGold = this.ReadUiElementText(winKids[15]);
+                    var gm = Regex.Match(rawGold, @"\{(\d+)\}");
+                    if (gm.Success)
+                    {
+                        this.liveAngeGoldFee = gm.Groups[1].Value;
+                    }
+                }
+
+                if (winKids.Length > 18)
+                {
+                    this.liveAngeOrdersText = this.ReadUiElementText(winKids[18]).Trim();
+                }
+
+                if (TryParseRatioPair(this.liveAngeMarketRatio, out var mRatio) &&
+                    TryParseRatioPair(this.liveAngeOrderRatio, out var oRatio) &&
+                    mRatio > 0)
+                {
+                    this.liveAngeSpreadPct = ((oRatio - mRatio) / mRatio) * 100.0;
+                }
+            }
+
+            if (!this.Settings.ShowCurrencyExchangeOverlay) return;
+
+            var pickerRoot = this.ResolveUiPath(angeWindow, CurrencyExchangePickerSubPath);
+            if (pickerRoot == IntPtr.Zero || !this.TryGetVisibleChildren(pickerRoot, out var rootChildren) || rootChildren.Length <= 1)
+            {
+                return;
+            }
+
+            var listAddress = rootChildren[1];
+            if (!this.TryGetVisibleChildren(listAddress, out var categoryAddresses))
+            {
+                return;
+            }
+
+            if (!PluginUiElementReflection.TryGetAbsoluteRect(pickerRoot, out var viewportPosition, out var viewportSize)) return;
             var viewportMax = viewportPosition + viewportSize;
 
             foreach (var categoryAddress in categoryAddresses)
@@ -1832,11 +1941,24 @@ namespace LootValue
             var open = this.showAlvaArbitrageWindow || this.isAlvaExchangeOpen;
             ImGui.SetNextWindowSize(new Vector2(960f, 440f), ImGuiCond.FirstUseEver);
             ImGui.SetNextWindowBgAlpha(0.94f);
-            if (!ImGui.Begin("Alva Trading Terminal (GOD Mode)##LootValueAlvaArb", ref open))
+            if (!ImGui.Begin("Ange Trading Terminal (GOD Mode)##LootValueAlvaArb", ref open))
             {
                 ImGui.End();
                 this.showAlvaArbitrageWindow = false;
                 return;
+            }
+
+            if (this.isAlvaExchangeOpen && (!string.IsNullOrEmpty(this.liveAngeMarketRatio) || !string.IsNullOrEmpty(this.liveAngeGoldFee)))
+            {
+                var spreadStr = Math.Abs(this.liveAngeSpreadPct) > 0.01
+                    ? $" | Diff: {this.liveAngeSpreadPct:+0.0;-0.0;0}%"
+                    : string.Empty;
+                var liveColor = this.liveAngeSpreadPct >= 2.0
+                    ? new Vector4(0.35f, 1f, 0.45f, 1f)
+                    : new Vector4(0.35f, 0.9f, 1f, 1f);
+                ImGui.TextColored(
+                    liveColor,
+                    $"LIVE ANGE | Market: {this.liveAngeMarketRatio} | Your Order: {this.liveAngeOrderRatio}{spreadStr} | Gold Fee: {this.liveAngeGoldFee} | Slots: {this.liveAngeOrdersText}");
             }
 
             var snap = CurrencyArbitrageEngine.LatestSnapshot;
@@ -2011,7 +2133,7 @@ namespace LootValue
         {
             if (snap == null || snap.SellOptimizerItems.Count == 0)
             {
-                ImGui.TextDisabled("Open Alva Currency Exchange so owned stacks are scanned.");
+                ImGui.TextDisabled("Open Ange Currency Exchange item picker so owned stacks are scanned.");
                 return;
             }
 
