@@ -126,7 +126,7 @@ namespace LootValue
 
                 if (mods.Rarity == Rarity.Magic)
                 {
-                    return (modCount < 2 ? $"AUG ({modCount}m)" : "REGAL (2m)", 0xFFFFAA44u, 0xCCFFAA44u);
+                    return ($"ALCH ({modCount}m)", 0xFFFFAA44u, 0xCCFFAA44u);
                 }
 
                 if (mods.Rarity == Rarity.Rare)

@@ -503,8 +503,10 @@ namespace LootValue
 
                 (string Name, int X, int Y)? tabOrb = mods.Rarity switch
                 {
-                    Rarity.Normal => First(orbs, "Transmute", "Alch"),
-                    Rarity.Magic => mods.ExplicitMods.Count < 2 ? First(orbs, "Augment", "Regal") : First(orbs, "Regal"),
+                    Rarity.Normal => First(orbs, "Alch", "Transmute"),
+                    Rarity.Magic => orbs.ContainsKey("Alch")
+                        ? First(orbs, "Alch")
+                        : (mods.ExplicitMods.Count < 2 ? First(orbs, "Augment", "Regal") : First(orbs, "Regal")),
                     Rarity.Rare => First(orbs, "Exalt"),
                     _ => null,
                 };
@@ -513,7 +515,7 @@ namespace LootValue
                     blockReason = mods.Rarity switch
                     {
                         Rarity.Normal => "Falta Alch/Transmute",
-                        Rarity.Magic => mods.ExplicitMods.Count < 2 ? "Falta Augment/Regal" : "Falta Regal Orb (Magic->Rare)",
+                        Rarity.Magic => "Falta Alch/Regal (Magic->Rare)",
                         Rarity.Rare => "Falta Exalt Orb",
                         _ => null,
                     };
@@ -556,7 +558,9 @@ namespace LootValue
             (string Name, int X, int Y)? wsOrb = mods.Rarity switch
             {
                 Rarity.Normal => First(orbs, "Alch", "Transmute"),
-                Rarity.Magic => mods.ExplicitMods.Count < 2 ? First(orbs, "Augment", "Regal") : First(orbs, "Regal"),
+                Rarity.Magic => orbs.ContainsKey("Alch")
+                    ? First(orbs, "Alch")
+                    : (mods.ExplicitMods.Count < 2 ? First(orbs, "Augment", "Regal") : First(orbs, "Regal")),
                 Rarity.Rare => First(orbs, "Exalt"),
                 _ => null,
             };
@@ -565,7 +569,7 @@ namespace LootValue
                 blockReason = mods.Rarity switch
                 {
                     Rarity.Normal => "Falta Alch/Transmute",
-                    Rarity.Magic => mods.ExplicitMods.Count < 2 ? "Falta Augment/Regal" : "Falta Regal Orb (Magic->Rare)",
+                    Rarity.Magic => "Falta Alch ou Regal Orb (Magic->Rare)",
                     Rarity.Rare => "Falta Exalt Orb",
                     _ => null,
                 };
