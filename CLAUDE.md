@@ -79,6 +79,7 @@ When PoE2 patches, the app breaks until offsets are refreshed — this is a recu
 2. **Struct field offsets** (`AreaInstanceOffsets.cs`, `Actor.cs`, `InGameStateOffset.cs`, etc.) — NOT covered by the script; recover from **live memory** using the in-code debug scanners (e.g. in `AreaInstance`) that signature-match struct layouts, seeded with a base address from the DataVisualization debug window.
 
 See the `patch-day-offset-recovery` and `ghidra-mcp-setup` entries in Claude memory for the full procedure.
+For PoE2 struct offsets verified via static RE (`DiesAfterTime`, `Actor.CurrentAction`, `CurrencyExchange` L2 book and open-order slots), run `pwsh -NoProfile -File scripts\zword-offset-doctor.ps1` after a patch to check `PASS`/`DRIFTED` status automatically.
 
 ## Conventions
 

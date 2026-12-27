@@ -91,6 +91,13 @@ namespace LootValue
         private string liveAngeGoldFee = string.Empty;
         private string liveAngeOrdersText = string.Empty;
         private double liveAngeSpreadPct;
+        private readonly List<CurrencyExchangeBookLevel> liveBookSideA = new();
+        private readonly List<CurrencyExchangeBookLevel> liveBookSideB = new();
+        private ushort liveBestNum;
+        private ushort liveBestDen;
+        private int liveCompletedOrderCount;
+        private int prevCompletedOrderCount = -1;
+        private long lastFillToastMs;
         private string selectedAngeItem = string.Empty;
         private DateTime nextOwnedScanUtc = DateTime.MinValue;
         private CachedRitualOverlayPlan? cachedRitualPlan;
@@ -535,6 +542,11 @@ namespace LootValue
             if (this.Settings.ShowAlvaArbitrage && (this.isAlvaExchangeOpen || this.showAlvaArbitrageWindow))
             {
                 this.DrawAlvaArbitrageWindow();
+            }
+
+            if (this.lastFillToastMs > 0 && Environment.TickCount64 - this.lastFillToastMs < 6000)
+            {
+                this.DrawAngeFillToast();
             }
 
             if (gameFocused)
@@ -1035,6 +1047,95 @@ namespace LootValue
             }
         }
 
+        private void ReadAngeOrderBookStruct(IntPtr baseAddr)
+        {
+            if (baseAddr == IntPtr.Zero ||
+                !Core.Process.TryReadMemory<CurrencyExchangePanelOffsets>(baseAddr, out var panel))
+            {
+                return;
+            }
+
+            if (panel.BestRatioNumerator > 0 && panel.BestRatioDenominator > 0)
+            {
+                this.liveBestNum = panel.BestRatioNumerator;
+                this.liveBestDen = panel.BestRatioDenominator;
+            }
+
+            this.ReadBookVector(panel.OrderBookSideA, this.liveBookSideA);
+            this.ReadBookVector(panel.OrderBookSideB, this.liveBookSideB);
+        }
+
+        private void ReadBookVector(StdVector vec, List<CurrencyExchangeBookLevel> dest)
+        {
+            var first = vec.First.ToInt64();
+            var last = vec.Last.ToInt64();
+            var byteLen = last - first;
+            if (first <= 0 || byteLen <= 0 || byteLen > 32 * 16 || (byteLen & 0xF) != 0)
+            {
+                return;
+            }
+
+            var count = (int)(byteLen / 16);
+            var levels = new CurrencyExchangeBookLevel[count];
+            if (!Core.Process.TryReadMemoryArray(vec.First, levels))
+            {
+                return;
+            }
+
+            for (var i = 0; i < levels.Length && dest.Count < 6; i++)
+            {
+                var lv = levels[i];
+                if (lv.Numerator > 0 && lv.Denominator > 0 && lv.StockVolume > 0 && lv.StockVolume < 1_000_000_000UL)
+                {
+                    dest.Add(lv);
+                }
+            }
+        }
+
+        private double? ComputeLiveBookSpreadPct()
+        {
+            if (this.liveBookSideA.Count == 0 || this.liveBookSideB.Count == 0)
+            {
+                return null;
+            }
+
+            var a = this.liveBookSideA[0];
+            var b = this.liveBookSideB[0];
+            var rA = (double)a.Numerator / a.Denominator;
+            var rB = (double)b.Numerator / b.Denominator;
+            if (rA <= 0 || rB <= 0)
+            {
+                return null;
+            }
+
+            // Compare normalized ratios (either same orientation or inverse pair).
+            var directDiff = Math.Abs(rB - rA) / Math.Min(rA, rB) * 100.0;
+            var invB = 1.0 / rB;
+            var invDiff = Math.Abs(invB - rA) / Math.Min(rA, invB) * 100.0;
+            return directDiff <= invDiff
+                ? ((rB - rA) / rA) * 100.0
+                : ((invB - rA) / rA) * 100.0;
+        }
+
+        private void DrawAngeFillToast()
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 118f), ImGuiCond.Always, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.90f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoInputs |
+                                           ImGuiWindowFlags.NoNav;
+            if (ImGui.Begin("###AngeFillToast", flags))
+            {
+                ImGui.TextColored(
+                    new Vector4(0.25f, 1f, 0.35f, 1f),
+                    $"ORDEM PREENCHIDA NA ANGE ({this.liveCompletedOrderCount}) — COLETE AGORA!");
+                ImGui.End();
+            }
+        }
+
         private void ScanCurrencyExchange()
         {
             this.cachedExchangeLabels.Clear();
@@ -1043,6 +1144,11 @@ namespace LootValue
             this.liveAngeGoldFee = string.Empty;
             this.liveAngeOrdersText = string.Empty;
             this.liveAngeSpreadPct = 0;
+            this.liveBookSideA.Clear();
+            this.liveBookSideB.Clear();
+            this.liveBestNum = 0;
+            this.liveBestDen = 0;
+            this.liveCompletedOrderCount = 0;
 
             var angeWindow = this.ResolveAngeWindowAddress(Core.States.InGameStateObject.GameUi.Address);
             if (angeWindow == IntPtr.Zero)
@@ -1066,8 +1172,15 @@ namespace LootValue
 
             this.isAlvaExchangeOpen = true;
 
+            this.ReadAngeOrderBookStruct(angeWindow);
+
             if (this.TryGetChildren(angeWindow, requireVisible: false, out var winKids))
             {
+                if (this.liveBookSideA.Count == 0 && this.liveBookSideB.Count == 0 && winKids.Length > 14)
+                {
+                    this.ReadAngeOrderBookStruct(winKids[14]);
+                }
+
                 if (winKids.Length > 12)
                 {
                     this.liveAngeOrderRatio = this.ReadUiElementText(winKids[12]).Trim();
@@ -1096,6 +1209,47 @@ namespace LootValue
                 if (winKids.Length > 18)
                 {
                     this.liveAngeOrdersText = this.ReadUiElementText(winKids[18]).Trim();
+                    var completedCount = 0;
+                    if (this.TryGetChildren(winKids[18], requireVisible: false, out var slotKids))
+                    {
+                        foreach (var slotAddr in slotKids)
+                        {
+                            var filled = false;
+                            if (Core.Process.TryReadMemory<CurrencyExchangeOrderSlotOffsets>(slotAddr, out var slotOff) &&
+                                (slotOff.ClaimableAmountA > 0 || slotOff.ClaimableAmountB > 0) &&
+                                slotOff.ClaimableAmountA < 100_000_000u &&
+                                slotOff.ClaimableAmountB < 100_000_000u)
+                            {
+                                filled = true;
+                            }
+
+                            if (!filled)
+                            {
+                                var slotTxt = this.ReadUiElementText(slotAddr);
+                                if (!string.IsNullOrEmpty(slotTxt) &&
+                                    (slotTxt.Contains("Completed", StringComparison.OrdinalIgnoreCase) ||
+                                     slotTxt.Contains("Complete", StringComparison.OrdinalIgnoreCase) ||
+                                     slotTxt.Contains("Ready", StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    filled = true;
+                                }
+                            }
+
+                            if (filled)
+                            {
+                                completedCount++;
+                            }
+                        }
+                    }
+
+                    this.liveCompletedOrderCount = completedCount;
+                    if (this.prevCompletedOrderCount >= 0 && completedCount > this.prevCompletedOrderCount)
+                    {
+                        AlertSound.Play(null, 3000);
+                        this.lastFillToastMs = Environment.TickCount64;
+                    }
+
+                    this.prevCompletedOrderCount = completedCount;
                 }
 
                 if (TryParseRatioPair(this.liveAngeMarketRatio, out var mRatio) &&
@@ -2069,6 +2223,79 @@ namespace LootValue
                 ImGui.TextColored(
                     liveColor,
                     $"Ange Ao Vivo | Mercado: {this.liveAngeMarketRatio} | Sua Ordem: {this.liveAngeOrderRatio}{spreadStr} | Gold: {this.liveAngeGoldFee} | Slots: {this.liveAngeOrdersText}");
+            }
+
+            if (this.liveCompletedOrderCount > 0)
+            {
+                ImGui.TextColored(
+                    new Vector4(0.25f, 1f, 0.35f, 1f),
+                    $"ORDEM PREENCHIDA NA ANGE ({this.liveCompletedOrderCount}) — COLETE AGORA!");
+            }
+
+            if (this.liveBookSideA.Count > 0 || this.liveBookSideB.Count > 0)
+            {
+                if (ImGui.CollapsingHeader("LIVRO DE OFERTAS AO VIVO (L2 — Ange)##AngeL2Book", ImGuiTreeNodeFlags.DefaultOpen))
+                {
+                    var bookSpreadPct = this.ComputeLiveBookSpreadPct();
+                    if (bookSpreadPct.HasValue)
+                    {
+                        var sp = bookSpreadPct.Value;
+                        var spCol = sp >= 2.0 ? new Vector4(0.25f, 1f, 0.35f, 1f) : new Vector4(1f, 0.45f, 0.35f, 1f);
+                        var badge = sp >= 2.0
+                            ? $"SPREAD REAL +{sp:0.1}% — POSTE AGORA"
+                            : $"SPREAD APERTADO / NEGATIVO ({sp:+0.1;-0.1;0.0}%)";
+                        ImGui.TextColored(spCol, badge);
+                    }
+                    else if (this.liveBestNum > 0 && this.liveBestDen > 0)
+                    {
+                        ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), $"Melhor Ratio L2: {this.liveBestNum} : {this.liveBestDen}");
+                    }
+
+                    if (ImGui.BeginTable("##AngeL2Table", 4, ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+                    {
+                        ImGui.TableSetupColumn("Lado A (Ratio)");
+                        ImGui.TableSetupColumn("Estoque A");
+                        ImGui.TableSetupColumn("Lado B (Ratio)");
+                        ImGui.TableSetupColumn("Estoque B");
+                        ImGui.TableHeadersRow();
+                        var rows = Math.Max(this.liveBookSideA.Count, this.liveBookSideB.Count);
+                        for (var r = 0; r < rows; r++)
+                        {
+                            ImGui.TableNextRow();
+                            ImGui.TableSetColumnIndex(0);
+                            if (r < this.liveBookSideA.Count)
+                            {
+                                var lv = this.liveBookSideA[r];
+                                ImGui.TextColored(new Vector4(0.4f, 1f, 0.55f, 1f), $"{lv.Numerator} : {lv.Denominator}");
+                                ImGui.TableSetColumnIndex(1);
+                                ImGui.Text($"{lv.StockVolume:N0}");
+                            }
+                            else
+                            {
+                                ImGui.TextDisabled("-");
+                                ImGui.TableSetColumnIndex(1);
+                                ImGui.TextDisabled("-");
+                            }
+
+                            ImGui.TableSetColumnIndex(2);
+                            if (r < this.liveBookSideB.Count)
+                            {
+                                var lv = this.liveBookSideB[r];
+                                ImGui.TextColored(new Vector4(1f, 0.65f, 0.35f, 1f), $"{lv.Numerator} : {lv.Denominator}");
+                                ImGui.TableSetColumnIndex(3);
+                                ImGui.Text($"{lv.StockVolume:N0}");
+                            }
+                            else
+                            {
+                                ImGui.TextDisabled("-");
+                                ImGui.TableSetColumnIndex(3);
+                                ImGui.TextDisabled("-");
+                            }
+                        }
+
+                        ImGui.EndTable();
+                    }
+                }
             }
 
             if (snap != null && snap.NinjaExPerDiv > 0)

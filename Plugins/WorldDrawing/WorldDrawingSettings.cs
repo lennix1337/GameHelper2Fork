@@ -53,6 +53,21 @@ namespace WorldDrawing
         public bool ShowRareModTags = true;
 
         /// <summary>
+        ///     Draw exact ground target laser and impact circle from Boss/Rare Actor.CurrentAction.
+        /// </summary>
+        public bool ShowBossAimTelegraphs = true;
+
+        /// <summary>
+        ///     Predict and draw forward trajectory rays and CPA danger diamonds for hostile projectiles.
+        /// </summary>
+        public bool ShowProjectileTrajectories = true;
+
+        /// <summary>
+        ///     Display Heavy Stun, Freeze, and Electrocute buildup bars (0-100%) on the Boss Tactical HUD.
+        /// </summary>
+        public bool ShowBossBuildupBars = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

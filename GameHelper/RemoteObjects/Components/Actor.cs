@@ -7,6 +7,7 @@ namespace GameHelper.RemoteObjects.Components
     using System;
     using System.Collections.Generic;
     using GameHelper.Utils;
+    using GameOffsets.Natives;
     using GameOffsets.Objects.Components;
     using GameOffsets.Objects.FilesStructures;
     using ImGuiNET;
@@ -68,11 +69,27 @@ namespace GameHelper.RemoteObjects.Components
         /// <summary>Gets the current deployed entity records, including ownership IDs and source skill IDs.</summary>
         public IReadOnlyList<DeployedEntityStructure> DeployedEntityRecords { get; private set; } = Array.Empty<DeployedEntityStructure>();
 
+        /// <summary>Gets a value indicating whether the actor has a valid active action target.</summary>
+        public bool HasCurrentAction { get; private set; }
+
+        /// <summary>Gets the raw flags from the actor's active action wrapper (bit 13 = ground target).</summary>
+        public ushort ActionFlags { get; private set; }
+
+        /// <summary>Gets the active action target grid coordinate when <see cref="HasCurrentAction" /> is true.</summary>
+        public StdTuple2D<int> ActionTargetGrid { get; private set; }
+
+        /// <summary>Gets the active action destination grid coordinate when <see cref="HasCurrentAction" /> is true.</summary>
+        public StdTuple2D<int> ActionDestinationGrid { get; private set; }
+
         /// <inheritdoc />
         protected override void CleanUpData()
         {
             base.CleanUpData();
             this.DeployedEntityRecords = Array.Empty<DeployedEntityStructure>();
+            this.HasCurrentAction = false;
+            this.ActionFlags = 0;
+            this.ActionTargetGrid = default;
+            this.ActionDestinationGrid = default;
         }
 
         /// <summary>
@@ -82,6 +99,10 @@ namespace GameHelper.RemoteObjects.Components
         {
             base.ToImGui();
             ImGui.Text($"AnimationId: 0x{(int)this.Animation:X}, Animation: {this.Animation}");
+            if (this.HasCurrentAction)
+            {
+                ImGui.Text($"CurrentAction Flags: 0x{this.ActionFlags:X4} | Target: ({this.ActionTargetGrid.X}, {this.ActionTargetGrid.Y}) | Dest: ({this.ActionDestinationGrid.X}, {this.ActionDestinationGrid.Y})");
+            }
             // if (ImGui.TreeNode("Vaal Souls"))
             // {
             //     foreach(var (skillNamePtr, skillDetails) in this.ActiveSkillsVaalSouls)
@@ -254,6 +275,23 @@ namespace GameHelper.RemoteObjects.Components
             var data = reader.ReadMemory<ActorOffset>(this.Address);
             this.OwnerEntityAddress = data.Header.EntityPtr;
             this.Animation = (Animation)data.AnimationId;
+            this.HasCurrentAction = false;
+            this.ActionFlags = 0;
+            this.ActionTargetGrid = default;
+            this.ActionDestinationGrid = default;
+            if (data.CurrentActionPtr != IntPtr.Zero)
+            {
+                var action = reader.ReadMemory<ActionWrapperOffset>(data.CurrentActionPtr);
+                var tx = action.TargetLocation.X;
+                var ty = action.TargetLocation.Y;
+                if ((tx != 0 || ty != 0) && Math.Abs(tx) < 50000 && Math.Abs(ty) < 50000)
+                {
+                    this.HasCurrentAction = true;
+                    this.ActionFlags = action.ActionFlags;
+                    this.ActionTargetGrid = action.TargetLocation;
+                    this.ActionDestinationGrid = action.DestinationLocation;
+                }
+            }
             this.IsSkillUsable.Clear();
             this.ActiveSkills.Clear();
             this.ActiveSkillCooldowns.Clear();

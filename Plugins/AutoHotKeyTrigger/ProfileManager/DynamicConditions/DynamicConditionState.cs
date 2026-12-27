@@ -273,6 +273,15 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         /// <summary>Gets the lowest HP percent among alive Rare/Unique monsters in the outer circle (100 if none).</summary>
         public int NearbyRareOrBossHpPercent => this.nearbyMonsterInfo.Value.LowestRareOrBossHpPercent;
 
+        /// <summary>Gets the highest Heavy Stun buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
+        public int NearbyBossHeavyStunBuildup => this.nearbyMonsterInfo.Value.MaxBossHeavyStunBuildup;
+
+        /// <summary>Gets the highest Freeze buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
+        public int NearbyBossFreezeBuildup => this.nearbyMonsterInfo.Value.MaxBossFreezeBuildup;
+
+        /// <summary>Gets the highest Electrocute buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
+        public int NearbyBossElectrocuteBuildup => this.nearbyMonsterInfo.Value.MaxBossElectrocuteBuildup;
+
         /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching the substring.</summary>
         public bool NearbyBossHasBuff(string buffSubstring) => this.nearbyMonsterInfo.Value.HasNearbyBossBuff(buffSubstring);
 

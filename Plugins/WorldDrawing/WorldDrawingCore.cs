@@ -45,7 +45,7 @@ namespace WorldDrawing
 
         private static readonly bool[] HeavyAnimLookup = BuildHeavyAnimLookup();
 
-        private readonly Dictionary<uint, Vector2> prevEntityWorldPos = new();
+        private readonly Dictionary<uint, (Vector2 Pos, Vector2 Vel, long Ms)> projectileTracks = new();
         private readonly Dictionary<uint, long> hazardFirstSeenMs = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
         private readonly HashSet<uint> seenIds = new();
@@ -91,6 +91,9 @@ namespace WorldDrawing
             ImGui.Checkbox("Enable Boss & Threat Dodge Predictor", ref this.Settings.EnableDodgePredictor);
             ImGui.Checkbox("Show Volatile / On-Death hazard circles & age", ref this.Settings.ShowVolatileTimers);
             ImGui.Checkbox("Show heavy Boss/Rare telegraphs & projectile lines", ref this.Settings.ShowThreatTelegraphs);
+            ImGui.Checkbox("Show exact Boss/Rare aim target (CurrentAction)", ref this.Settings.ShowBossAimTelegraphs);
+            ImGui.Checkbox("Show hostile projectile trajectory rays (CPA)", ref this.Settings.ShowProjectileTrajectories);
+            ImGui.Checkbox("Show Boss Heavy Stun / Freeze / Electrocute buildup", ref this.Settings.ShowBossBuildupBars);
             ImGui.Checkbox("Suggest nearest walkable LoS safe dodge spot", ref this.Settings.ShowSafeSpotSuggestion);
             ImGui.SliderFloat("Threat scan radius (grid)", ref this.Settings.ThreatScanRadius, 40f, 150f, "%.0f");
             ImGui.Separator();
@@ -164,9 +167,24 @@ namespace WorldDrawing
 
                 this.seenIds.Add(entity.Id);
                 var entityWorld = new Vector2(render.WorldPosition.X, render.WorldPosition.Y);
-                var hasPrev = this.prevEntityWorldPos.TryGetValue(entity.Id, out var prevWorld);
-                var vel = hasPrev ? entityWorld - prevWorld : Vector2.Zero;
-                this.prevEntityWorldPos[entity.Id] = entityWorld;
+                var vel = Vector2.Zero;
+                if (this.projectileTracks.TryGetValue(entity.Id, out var prevTrack))
+                {
+                    var dtSec = (nowMs - prevTrack.Ms) / 1000f;
+                    if (dtSec > 0.004f && dtSec < 0.5f)
+                    {
+                        var instVel = (entityWorld - prevTrack.Pos) / dtSec;
+                        vel = prevTrack.Vel.LengthSquared() > 1f
+                            ? Vector2.Lerp(prevTrack.Vel, instVel, 0.45f)
+                            : instVel;
+                    }
+                    else
+                    {
+                        vel = prevTrack.Vel;
+                    }
+                }
+
+                this.projectileTracks[entity.Id] = (entityWorld, vel, nowMs);
 
                 var path = entity.Path ?? string.Empty;
                 var entityScreen = world.WorldToScreen(render.WorldPosition, render.TerrainHeight);
@@ -231,9 +249,56 @@ namespace WorldDrawing
                     entity.TryGetComponent<Actor>(out var actor))
                 {
                     var dist = MathF.Sqrt(distSq);
-                    if (IsHeavyTelegraphAnimation(actor.Animation) && dist <= 60f)
+                    var isBoss = omp.Rarity == Rarity.Unique;
+                    var isHeavy = IsHeavyTelegraphAnimation(actor.Animation);
+                    var drewExactAim = false;
+
+                    if (this.Settings.ShowBossAimTelegraphs && actor.HasCurrentAction && (isBoss || isHeavy))
                     {
-                        var dirWorld = vel.LengthSquared() > 25f
+                        var targetGrid = new Vector2(actor.ActionTargetGrid.X, actor.ActionTargetGrid.Y);
+                        var aimDist = Vector2.Distance(entityGrid, targetGrid);
+                        if (aimDist >= 2f && aimDist <= 120f)
+                        {
+                            drewExactAim = true;
+                            var aimRadiusGrid = isBoss ? 14f : 10f;
+                            var targetWorld = new StdTuple3D<float>
+                            {
+                                X = targetGrid.X * worldToGrid,
+                                Y = targetGrid.Y * worldToGrid,
+                                Z = 0f,
+                            };
+                            var targetScreen = world.WorldToScreen(targetWorld, playerHeight);
+                            if (entityScreen != Vector2.Zero && targetScreen != Vector2.Zero)
+                            {
+                                var edgeWorld = new StdTuple3D<float>
+                                {
+                                    X = (targetGrid.X + aimRadiusGrid) * worldToGrid,
+                                    Y = targetGrid.Y * worldToGrid,
+                                    Z = 0f,
+                                };
+                                var edgeScreen = world.WorldToScreen(edgeWorld, playerHeight);
+                                var pxRadius = edgeScreen != Vector2.Zero
+                                    ? Math.Clamp(Vector2.Distance(targetScreen, edgeScreen), 18f, 150f)
+                                    : 42f;
+                                var alpha = (uint)(Math.Clamp(pulse * 235f, 120f, 245f)) << 24;
+                                draw.AddLine(entityScreen, targetScreen, 0x002222FFu | alpha, isBoss ? 3.0f : 2.2f);
+                                draw.AddCircleFilled(targetScreen, pxRadius, 0x001818FFu | ((uint)(pulse * 55f) << 24));
+                                draw.AddCircle(targetScreen, pxRadius, 0x003333FFu | alpha, 28, 2.5f);
+                                draw.AddLine(targetScreen - new Vector2(9f, 0f), targetScreen + new Vector2(9f, 0f), 0xFFFFFFFFu, 1.8f);
+                                draw.AddLine(targetScreen - new Vector2(0f, 9f), targetScreen + new Vector2(0f, 9f), 0xFFFFFFFFu, 1.8f);
+                                if (isHeavy)
+                                {
+                                    draw.AddText(targetScreen - new Vector2(36f, 24f), 0xFF4444FFu, $"!AIM {actor.Animation}");
+                                }
+                            }
+
+                            this.activeDangerZones.Add((targetGrid, aimRadiusGrid));
+                        }
+                    }
+
+                    if (!drewExactAim && isHeavy && dist <= 60f)
+                    {
+                        var dirWorld = vel.LengthSquared() > 900f
                             ? Vector2.Normalize(vel)
                             : (playerWorld - entityWorld);
                         if (dirWorld.LengthSquared() > 1f)
@@ -266,23 +331,55 @@ namespace WorldDrawing
                         this.activeDangerZones.Add((midDangerGrid, 14f));
                     }
                 }
-                else if (entity.EntityState != EntityStates.MonsterFriendly &&
-                         ContainsAny(path, ProjectileKeywords) &&
-                         vel.LengthSquared() > 16f)
+                else if (this.Settings.ShowProjectileTrajectories &&
+                         entity.EntityState != EntityStates.MonsterFriendly &&
+                         !(entity.TryGetComponent<Positioned>(out var projPos) && projPos.IsFriendly) &&
+                         (ContainsAny(path, ProjectileKeywords) || path.Contains("Mortar", StringComparison.OrdinalIgnoreCase)) &&
+                         vel.LengthSquared() > 900f)
                 {
-                    var toPlayer = playerWorld - entityWorld;
-                    if (Vector2.Dot(vel, toPlayer) > 0f)
+                    var speed = vel.Length();
+                    var rayLen = Math.Clamp(speed * 0.75f, 120f, 850f);
+                    var dir = vel / speed;
+                    var rayEnd = entityWorld + (dir * rayLen);
+                    var t = Math.Clamp(Vector2.Dot(playerWorld - entityWorld, dir), 0f, rayLen);
+                    var cpaWorld = entityWorld + (dir * t);
+                    var cpaDist = Vector2.Distance(playerWorld, cpaWorld);
+                    var endScreen = world.WorldToScreen(
+                        new StdTuple3D<float> { X = rayEnd.X, Y = rayEnd.Y, Z = 0f },
+                        playerHeight);
+                    if (cpaDist < 42f)
                     {
-                        var predicted = entityWorld + (Vector2.Normalize(vel) * (32f * worldToGrid));
-                        var predScreen = world.WorldToScreen(
-                            new StdTuple3D<float> { X = predicted.X, Y = predicted.Y, Z = 0f },
-                            playerHeight);
-                        if (entityScreen != Vector2.Zero && predScreen != Vector2.Zero)
+                        if (entityScreen != Vector2.Zero && endScreen != Vector2.Zero)
                         {
-                            draw.AddLine(entityScreen, predScreen, 0xEE0055FFu, 2.5f);
+                            draw.AddLine(entityScreen, endScreen, 0xFF2222FFu, 2.8f);
                         }
 
-                        this.activeDangerZones.Add((entityGrid, 10f));
+                        var cpaScreen = world.WorldToScreen(
+                            new StdTuple3D<float> { X = cpaWorld.X, Y = cpaWorld.Y, Z = 0f },
+                            playerHeight);
+                        if (cpaScreen != Vector2.Zero)
+                        {
+                            const float r = 8f;
+                            draw.AddQuadFilled(
+                                cpaScreen + new Vector2(0f, -r),
+                                cpaScreen + new Vector2(r, 0f),
+                                cpaScreen + new Vector2(0f, r),
+                                cpaScreen + new Vector2(-r, 0f),
+                                0xBB2222FFu);
+                            draw.AddQuad(
+                                cpaScreen + new Vector2(0f, -r),
+                                cpaScreen + new Vector2(r, 0f),
+                                cpaScreen + new Vector2(0f, r),
+                                cpaScreen + new Vector2(-r, 0f),
+                                0xFFFFFFFFu,
+                                1.5f);
+                        }
+
+                        this.activeDangerZones.Add((cpaWorld / worldToGrid, 10f));
+                    }
+                    else if (entityScreen != Vector2.Zero && endScreen != Vector2.Zero)
+                    {
+                        draw.AddLine(entityScreen, endScreen, 0xAA00AAFFu, 1.5f);
                     }
                 }
             }
@@ -319,24 +416,24 @@ namespace WorldDrawing
                 }
             }
 
-            if (this.prevEntityWorldPos.Count > this.seenIds.Count + 64)
+            if (this.projectileTracks.Count > this.seenIds.Count + 64)
             {
                 this.staleScratch.Clear();
-                foreach (var id in this.prevEntityWorldPos.Keys)
+                foreach (var id in this.projectileTracks.Keys)
                 {
                     if (!this.seenIds.Contains(id)) this.staleScratch.Add(id);
                 }
 
                 foreach (var id in this.staleScratch)
                 {
-                    this.prevEntityWorldPos.Remove(id);
+                    this.projectileTracks.Remove(id);
                     this.hazardFirstSeenMs.Remove(id);
                 }
             }
 
             if (this.Settings.ShowCombatHud || this.Settings.ShowRareModTags)
             {
-                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags);
+                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags, this.Settings.ShowBossBuildupBars);
             }
 
             sw.Stop();
@@ -511,7 +608,7 @@ namespace WorldDrawing
 
         private void ClearAll()
         {
-            this.prevEntityWorldPos.Clear();
+            this.projectileTracks.Clear();
             this.hazardFirstSeenMs.Clear();
             this.activeDangerZones.Clear();
             this.tacticalHud.Reset();

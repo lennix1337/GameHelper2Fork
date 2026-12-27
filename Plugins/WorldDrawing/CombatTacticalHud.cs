@@ -126,6 +126,9 @@ namespace WorldDrawing
         private bool bossStunned;
         private bool bossArmourBroken;
         private bool bossInvuln;
+        private int bossHeavyStunPct;
+        private int bossFreezePct;
+        private int bossElectrocutePct;
         private double bossTtkSec = -1;
 
         internal void Reset()
@@ -137,6 +140,9 @@ namespace WorldDrawing
             this.lastGuardUptimePct = 0;
             this.guardDownWarning = false;
             this.bossLabel = null;
+            this.bossHeavyStunPct = 0;
+            this.bossFreezePct = 0;
+            this.bossElectrocutePct = 0;
             this.cachedRareTags.Clear();
             this.nextScanMs = 0;
         }
@@ -146,7 +152,8 @@ namespace WorldDrawing
             WorldData world,
             Vector2 playerGrid,
             bool showHud,
-            bool showRareModTags)
+            bool showRareModTags,
+            bool showBossBuildupBars)
         {
             var nowMs = Environment.TickCount64;
             var bgDraw = ImGui.GetBackgroundDrawList();
@@ -179,7 +186,7 @@ namespace WorldDrawing
                 return;
             }
 
-            this.DrawHudWindow();
+            this.DrawHudWindow(showBossBuildupBars);
         }
 
         private void ScanCombatEntities(
@@ -301,10 +308,39 @@ namespace WorldDrawing
                 this.bossStunned = false;
                 this.bossArmourBroken = false;
                 this.bossInvuln = false;
+                this.bossHeavyStunPct = 0;
+                this.bossFreezePct = 0;
+                this.bossElectrocutePct = 0;
                 if (bestBoss.TryGetComponent<Buffs>(out var bBuffs) && bBuffs.StatusEffects != null)
                 {
-                    foreach (var key in bBuffs.StatusEffects.Keys)
+                    foreach (var (key, eff) in bBuffs.StatusEffects)
                     {
+                        if (string.IsNullOrEmpty(key)) continue;
+                        var isBuildup = key.Contains("buildup", StringComparison.OrdinalIgnoreCase);
+                        var pct = Math.Clamp(eff.Charges > 0 ? (int)eff.Charges : (int)eff.RawStage, 0, 100);
+
+                        if (key.Contains("heavy_stun", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("stun_buildup", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("poise", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var val = (!isBuildup && key.Contains("heavy_stun", StringComparison.OrdinalIgnoreCase)) ? 100 : pct;
+                            if (val > this.bossHeavyStunPct) this.bossHeavyStunPct = val;
+                        }
+
+                        if (key.Contains("freeze", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("frozen", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("chill_buildup", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var val = key.Contains("frozen", StringComparison.OrdinalIgnoreCase) ? 100 : pct;
+                            if (val > this.bossFreezePct) this.bossFreezePct = val;
+                        }
+
+                        if (key.Contains("electrocute", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var val = key.Contains("electrocuted", StringComparison.OrdinalIgnoreCase) ? 100 : pct;
+                            if (val > this.bossElectrocutePct) this.bossElectrocutePct = val;
+                        }
+
                         if (key.Contains("stun", StringComparison.OrdinalIgnoreCase) ||
                             key.Contains("freeze", StringComparison.OrdinalIgnoreCase) ||
                             key.Contains("electrocute", StringComparison.OrdinalIgnoreCase))
@@ -382,7 +418,7 @@ namespace WorldDrawing
             }
         }
 
-        private void DrawHudWindow()
+        private void DrawHudWindow(bool showBossBuildupBars)
         {
             var winSize = Core.Process.WindowArea.Size;
             ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 52f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
@@ -429,6 +465,35 @@ namespace WorldDrawing
                 ImGui.PushStyleColor(ImGuiCol.PlotHistogram, stateColor);
                 ImGui.ProgressBar(this.bossHpPct / 100f, new Vector2(260f, 16f), $"{this.bossLabel} {this.bossHpPct}% • {ttk}{stateTag}");
                 ImGui.PopStyleColor();
+
+                if (showBossBuildupBars && (this.bossHeavyStunPct > 0 || this.bossFreezePct > 0 || this.bossElectrocutePct > 0))
+                {
+                    var drawnAny = false;
+                    if (this.bossHeavyStunPct > 0)
+                    {
+                        ImGui.PushStyleColor(ImGuiCol.PlotHistogram, new Vector4(1f, 0.72f, 0.15f, 1f));
+                        ImGui.ProgressBar(this.bossHeavyStunPct / 100f, new Vector2(84f, 13f), $"STUN {this.bossHeavyStunPct}%");
+                        ImGui.PopStyleColor();
+                        drawnAny = true;
+                    }
+
+                    if (this.bossFreezePct > 0)
+                    {
+                        if (drawnAny) ImGui.SameLine(0f, 4f);
+                        ImGui.PushStyleColor(ImGuiCol.PlotHistogram, new Vector4(0.3f, 0.85f, 1f, 1f));
+                        ImGui.ProgressBar(this.bossFreezePct / 100f, new Vector2(84f, 13f), $"FREEZE {this.bossFreezePct}%");
+                        ImGui.PopStyleColor();
+                        drawnAny = true;
+                    }
+
+                    if (this.bossElectrocutePct > 0)
+                    {
+                        if (drawnAny) ImGui.SameLine(0f, 4f);
+                        ImGui.PushStyleColor(ImGuiCol.PlotHistogram, new Vector4(0.95f, 0.9f, 0.2f, 1f));
+                        ImGui.ProgressBar(this.bossElectrocutePct / 100f, new Vector2(84f, 13f), $"ELEC {this.bossElectrocutePct}%");
+                        ImGui.PopStyleColor();
+                    }
+                }
             }
 
             ImGui.End();

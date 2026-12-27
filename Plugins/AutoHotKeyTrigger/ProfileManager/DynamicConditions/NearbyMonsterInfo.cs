@@ -120,6 +120,15 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         /// <summary>Gets the lowest HP percent among alive Rare/Unique monsters in the outer circle (100 if none).</summary>
         public int LowestRareOrBossHpPercent { get; private set; } = 100;
 
+        /// <summary>Gets the highest Heavy Stun buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
+        public int MaxBossHeavyStunBuildup { get; private set; }
+
+        /// <summary>Gets the highest Freeze buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
+        public int MaxBossFreezeBuildup { get; private set; }
+
+        /// <summary>Gets the highest Electrocute buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
+        public int MaxBossElectrocuteBuildup { get; private set; }
+
         /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching <paramref name="substring"/>.</summary>
         public bool HasNearbyBossBuff(string substring)
         {
@@ -157,10 +166,35 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
 
             if (entity.TryGetComponent<Buffs>(out var buffs) && buffs.StatusEffects != null)
             {
-                foreach (var key in buffs.StatusEffects.Keys)
+                foreach (var (key, eff) in buffs.StatusEffects)
                 {
                     if (string.IsNullOrEmpty(key)) continue;
                     this.nearbyBossBuffs.Add(key);
+                    var isBuildup = key.Contains("buildup", StringComparison.OrdinalIgnoreCase);
+                    var pct = Math.Clamp(eff.Charges > 0 ? (int)eff.Charges : (int)eff.RawStage, 0, 100);
+
+                    if (key.Contains("heavy_stun", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("stun_buildup", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("poise", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = (!isBuildup && key.Contains("heavy_stun", StringComparison.OrdinalIgnoreCase)) ? 100 : pct;
+                        if (val > this.MaxBossHeavyStunBuildup) this.MaxBossHeavyStunBuildup = val;
+                    }
+
+                    if (key.Contains("freeze", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("frozen", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("chill_buildup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = key.Contains("frozen", StringComparison.OrdinalIgnoreCase) ? 100 : pct;
+                        if (val > this.MaxBossFreezeBuildup) this.MaxBossFreezeBuildup = val;
+                    }
+
+                    if (key.Contains("electrocute", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var val = key.Contains("electrocuted", StringComparison.OrdinalIgnoreCase) ? 100 : pct;
+                        if (val > this.MaxBossElectrocuteBuildup) this.MaxBossElectrocuteBuildup = val;
+                    }
+
                     if (key.Contains("stun", StringComparison.OrdinalIgnoreCase) ||
                         key.Contains("electrocute", StringComparison.OrdinalIgnoreCase) ||
                         key.Contains("freeze", StringComparison.OrdinalIgnoreCase))
