@@ -49,6 +49,18 @@ namespace LootValue
         double SellPriceInCurrency = 0,
         string SourceTag = "ESTIMADO");
 
+    public sealed record TriangularLoopOpportunity(
+        string PivotItem,
+        string RouteText,
+        string BuyCurrency,
+        string SellCurrency,
+        double NetProfitPct,
+        int SuggestedQty,
+        double EstProfitEx,
+        double EstGoldCost,
+        double ExPer1kGold,
+        string SourceTag);
+
     public sealed record ArbitrageSnapshot(
         DateTime UpdatedUtc,
         string League,
@@ -122,6 +134,88 @@ namespace LootValue
             var estGold = Math.Max(250.0, qty * 120.0 * 2.0);
             var exPer1kGold = (estProfitEx * 1000.0) / estGold;
             return new TradeMetrics(qty, totalCostEx, estProfitEx, estGold, exPer1kGold);
+        }
+
+        /// <summary>
+        ///     Computes 3-leg triangular arbitrage loops (Ex -&gt; Div -&gt; Item -&gt; Ex and Ex -&gt; Item -&gt; Div -&gt; Ex)
+        ///     using snapshot + live L2 pricing, subtracting Ange Gold cost per leg.
+        /// </summary>
+        public static List<TriangularLoopOpportunity> ComputeTriangularLoops(
+            ArbitrageSnapshot? snap,
+            IReadOnlyList<ArbitrageOpportunity>? liveMerged,
+            double budgetEx,
+            double exPerDiv)
+        {
+            var results = new List<TriangularLoopOpportunity>();
+            if (exPerDiv <= 1.0) return results;
+
+            var safeBudget = Math.Max(20.0, budgetEx);
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void Eval(ArbitrageOpportunity opp)
+            {
+                if (string.IsNullOrWhiteSpace(opp.ItemName) ||
+                    string.Equals(opp.ItemName, "Exalted Orb", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(opp.ItemName, "Divine Orb", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                if (opp.MakerBidEx <= 0 || opp.MakerAskEx <= opp.MakerBidEx || !seen.Add(opp.ItemName))
+                {
+                    return;
+                }
+
+                var qty = Math.Max(1, (int)Math.Floor(safeBudget / opp.MakerBidEx));
+                var grossProfitEx = qty * (opp.MakerAskEx - opp.MakerBidEx);
+                // 3-leg Ange Gold estimate (~140 gold per unit per leg, minimum 600 gold)
+                var goldCost = Math.Max(600.0, qty * 140.0 * 3.0);
+                var netProfitPct = ((opp.MakerAskEx - opp.MakerBidEx) / opp.MakerBidEx) * 100.0;
+                var exPer1kGold = (grossProfitEx * 1000.0) / goldCost;
+                if (netProfitPct < 1.5 || grossProfitEx < 1.0) return;
+
+                var buyCur = string.IsNullOrWhiteSpace(opp.BuyCurrency) ? "Ex" : opp.BuyCurrency;
+                var sellCur = string.IsNullOrWhiteSpace(opp.SellCurrency) ? "Div" : opp.SellCurrency;
+                var route = string.Equals(buyCur, sellCur, StringComparison.OrdinalIgnoreCase)
+                    ? $"Ex -> Div -> {opp.ItemName} -> Ex"
+                    : $"Ex -> ({buyCur}) {opp.ItemName} ({sellCur}) -> Ex";
+
+                results.Add(new TriangularLoopOpportunity(
+                    opp.ItemName,
+                    route,
+                    buyCur,
+                    sellCur,
+                    netProfitPct,
+                    qty,
+                    grossProfitEx,
+                    goldCost,
+                    exPer1kGold,
+                    opp.SourceTag));
+            }
+
+            if (liveMerged != null)
+            {
+                foreach (var o in liveMerged) Eval(o);
+            }
+
+            if (snap?.TriangularOpportunities != null)
+            {
+                foreach (var o in snap.TriangularOpportunities) Eval(o);
+            }
+
+            if (snap?.MarketMakingOpportunities != null)
+            {
+                foreach (var o in snap.MarketMakingOpportunities) Eval(o);
+            }
+
+            results.Sort((a, b) =>
+            {
+                var gCmp = b.ExPer1kGold.CompareTo(a.ExPer1kGold);
+                return gCmp != 0 ? gCmp : b.NetProfitPct.CompareTo(a.NetProfitPct);
+            });
+
+            if (results.Count > 25) results.RemoveRange(25, results.Count - 25);
+            return results;
         }
 
         public static void RefreshIfNeeded(

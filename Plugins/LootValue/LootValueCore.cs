@@ -118,6 +118,8 @@ namespace LootValue
         private JewelHoverAdvice? hoveredJewelAdvice;
         private DateTime nextMerchantScanUtc = DateTime.MinValue;
         private MerchantRadarReport? cachedMerchantReport;
+        private readonly AutoCraftEngine autoCraft = new();
+        private readonly AngeAutoTrader angeAuto = new();
         private string liveAngeMarketRatio = string.Empty;
         private string liveAngeOrderRatio = string.Empty;
         private string liveAngeGoldFee = string.Empty;
@@ -201,6 +203,7 @@ namespace LootValue
             PoeNinjaPriceFetcher.Configure(this.Settings.PriceSource, this.ResolveLeague(), this.Settings.RefreshIntervalMin);
             PoeNinjaPriceFetcher.Initialize(this.DllDirectory);
             this.flipLedger.Load(Path.Join(this.DllDirectory, "config", "flips.json"));
+            this.angeAuto.Load(Path.Join(this.DllDirectory, "config", "ange_auto_coords.json"));
         }
 
         private bool TryMigrateLeagueDefault()
@@ -275,6 +278,8 @@ namespace LootValue
             this.cachedRitualPlan = null;
             this.craftCoachItemAddr = IntPtr.Zero;
             this.cachedCraftAdvice = null;
+            this.autoCraft.Stop();
+            this.angeAuto.Stop();
             this.cachedLeftSlots.Clear();
             this.cachedRightSlots.Clear();
             this.cachedRitualSlots.Clear();
@@ -601,6 +606,41 @@ namespace LootValue
             if (this.Settings.EnableCraftCoach && this.craftCoachOpen)
             {
                 this.DrawCraftCoachPopup();
+            }
+
+            this.autoCraft.DrawJackpotBanner();
+
+            if (this.isAlvaExchangeOpen && this.angeAuto.ShowCrosshairs &&
+                (this.showAlvaArbitrageWindow || !string.IsNullOrEmpty(this.angeAuto.ActiveCaptureSlot)))
+            {
+                this.angeAuto.DrawCrosshairs();
+            }
+
+            if (gameFocused && Utils.IsKeyPressedAndNotTimeout(VK.F7, 300))
+            {
+                if (!string.IsNullOrEmpty(this.angeAuto.ActiveCaptureSlot))
+                {
+                    this.angeAuto.CaptureActiveSlotFromCursor();
+                }
+                else if (this.craftCoachOpen)
+                {
+                    this.autoCraft.CaptureOrbFromCursor();
+                }
+            }
+
+            if (gameFocused && this.craftCoachOpen && Utils.IsKeyPressedAndNotTimeout(VK.F8, 350))
+            {
+                if (this.autoCraft.IsRunning) this.autoCraft.Stop();
+                else this.autoCraft.Start(this.Settings.CraftTargetPatterns);
+            }
+
+            if (gameFocused && Utils.IsKeyPressedAndNotTimeout(VK.F9, 400))
+            {
+                if (this.angeAuto.IsRunning) this.angeAuto.Stop();
+                else this.angeAuto.Start(
+                    () => this.isAlvaExchangeOpen,
+                    () => this.liveCompletedOrderCount,
+                    order => this.flipLedger.AddTrade(order.WantItem, order.WantQty, order.HaveQty, order.HaveQty + order.EstProfitEx, order.StrategyTag));
             }
 
             if (this.Settings.ShowAlvaArbitrage && (this.isAlvaExchangeOpen || this.showAlvaArbitrageWindow))
@@ -2108,6 +2148,10 @@ namespace LootValue
                     this.craftCoachOpen = true;
                     this.craftCoachPrevHit = false;
                     this.nextCraftRefreshUtc = DateTime.MinValue;
+                    if (LootValueInput.TryGetCursorPos(out var cx, out var cy))
+                    {
+                        this.autoCraft.LockItem(hoveredAddr, cx, cy);
+                    }
                 }
             }
 
@@ -2855,10 +2899,64 @@ namespace LootValue
                     ImGui.TextDisabled($"Forgemark: {rAdvice.RecommendedForgemark}");
                     ImGui.TextDisabled($"Bloodvial: {rAdvice.RecommendedBloodvial} ({rAdvice.BloodforgedHighlight})");
                 }
+
+                ImGui.Separator();
+                ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), "AUTO-CRAFT 60Hz (Memória Real)");
+                if (this.autoCraft.HasOrbPos)
+                {
+                    ImGui.TextColored(new Vector4(0.35f, 1f, 0.45f, 1f), $"Orb: ({this.autoCraft.OrbX}, {this.autoCraft.OrbY})");
+                }
+                else
+                {
+                    ImGui.TextColored(new Vector4(1f, 0.75f, 0.3f, 1f), "Orb: passe o mouse no orb e aperte F7");
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Capturar (F7)##CraftOrb"))
+                {
+                    this.autoCraft.CaptureOrbFromCursor();
+                }
+
+                ImGui.Checkbox("Shift-Spam (1 orb segurado)", ref this.autoCraft.UseShiftSpam);
+                ImGui.SetNextItemWidth(70f);
+                ImGui.InputInt("Min Mods Alvo##AcMin", ref this.autoCraft.MinTargetMatches);
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(70f);
+                ImGui.InputInt("Stop Score##AcScore", ref this.autoCraft.AutoStopRareScore);
+                ImGui.SetNextItemWidth(70f);
+                ImGui.InputInt("Max Rolls##AcMax", ref this.autoCraft.MaxRollsBudget);
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(70f);
+                ImGui.InputInt("Delay ms##AcDelay", ref this.autoCraft.DelayMs);
+
+                if (Core.GHSettings.ReadOnlyMode)
+                {
+                    ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), "ReadOnlyMode ativo — input bloqueado.");
+                }
+                else if (this.autoCraft.IsRunning)
+                {
+                    if (ImGui.Button("■ PARAR (ESC / F8)##AcStop", new Vector2(-1f, 0f)))
+                    {
+                        this.autoCraft.Stop();
+                    }
+                }
+                else
+                {
+                    if (ImGui.Button("▶ AUTO-ROLL (F8)##AcStart", new Vector2(-1f, 0f)))
+                    {
+                        this.autoCraft.Start(this.Settings.CraftTargetPatterns);
+                    }
+                }
+
+                ImGui.TextDisabled($"Status: {this.autoCraft.Status}");
             }
 
             ImGui.End();
             this.craftCoachOpen = open;
+            if (!open && this.autoCraft.IsRunning)
+            {
+                this.autoCraft.Stop();
+            }
         }
 
         private void CopyToClipboardWithToast(string text)
@@ -3087,6 +3185,19 @@ namespace LootValue
                     ImGui.EndTabItem();
                 }
 
+                var triLoops = CurrencyArbitrageEngine.ComputeTriangularLoops(snap, realOpps, budgetEx, exPerDiv);
+                if (ImGui.BeginTabItem($"Triangular L2 ({triLoops.Count})##TabTriL2"))
+                {
+                    this.DrawAngeTriangularTab(triLoops);
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem($"Auto-Trader ({this.angeAuto.Queue.Count})##TabAuto"))
+                {
+                    this.DrawAngeAutoTraderTab();
+                    ImGui.EndTabItem();
+                }
+
                 ImGui.EndTabBar();
             }
 
@@ -3245,6 +3356,21 @@ namespace LootValue
                     this.copiedToastText = $"Salvo em Minhas Ordens: {selTm.Qty}x {selected.ItemName}";
                     this.copiedToastUntilUtc = DateTime.UtcNow.AddSeconds(2.5);
                 }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("+ Fila Auto (F9)##CardQueueAuto"))
+                {
+                    var haveQty = Math.Max(1, (int)Math.Round(selTm.TotalCostEx));
+                    this.angeAuto.Enqueue(new AngeQueuedOrder(
+                        selected.ItemName,
+                        selTm.Qty,
+                        "Exalted Orb",
+                        haveQty,
+                        selTm.EstProfitEx,
+                        selected.Strategy));
+                    this.copiedToastText = $"Enfileirado: {selTm.Qty}x {selected.ItemName}";
+                    this.copiedToastUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
+                }
             }
 
             ImGui.EndChild();
@@ -3370,6 +3496,133 @@ namespace LootValue
             }
 
             ImGui.EndTable();
+        }
+
+        private void DrawAngeTriangularTab(IReadOnlyList<TriangularLoopOpportunity> loops)
+        {
+            if (loops.Count == 0)
+            {
+                ImGui.TextDisabled("Nenhum ciclo A->B->C->A >= 1.5% encontrado agora.");
+                return;
+            }
+
+            if (!ImGui.BeginTable("TriL2Table", 6, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp))
+            {
+                return;
+            }
+
+            ImGui.TableSetupColumn("Ciclo");
+            ImGui.TableSetupColumn("Spread%");
+            ImGui.TableSetupColumn("Qtd");
+            ImGui.TableSetupColumn("Lucro");
+            ImGui.TableSetupColumn("Ex/1kG");
+            ImGui.TableSetupColumn("Ação");
+            ImGui.TableHeadersRow();
+
+            foreach (var lp in loops)
+            {
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(lp.RouteText);
+                ImGui.TableNextColumn();
+                ImGui.TextColored(new Vector4(0.3f, 1f, 0.55f, 1f), $"+{lp.NetProfitPct:0.1}%");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{lp.SuggestedQty}x");
+                ImGui.TableNextColumn();
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.45f, 1f), $"+{lp.EstProfitEx:0.#} ex");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{lp.ExPer1kGold:0.#}");
+                ImGui.TableNextColumn();
+                if (ImGui.SmallButton($"+ Fila##tri_{lp.PivotItem}"))
+                {
+                    var estCostEx = Math.Max(1, (int)Math.Round(Math.Max(10.0, this.Settings.ArbitrageBudgetEx)));
+                    this.angeAuto.Enqueue(new AngeQueuedOrder(lp.PivotItem, lp.SuggestedQty, "Exalted Orb", estCostEx, lp.EstProfitEx, "TriL2"));
+                }
+            }
+
+            ImGui.EndTable();
+        }
+
+        private void DrawAngeAutoTraderTab()
+        {
+            ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), "Calibração 1-Click (clique no botão, passe o mouse no campo da Ange e aperte F7)");
+            ImGui.Checkbox("Mostrar miras na Ange", ref this.angeAuto.ShowCrosshairs);
+            ImGui.SameLine();
+            ImGui.Checkbox("Auto-Claim concluídas", ref this.angeAuto.AutoClaimCompleted);
+            ImGui.SetNextItemWidth(110f);
+            ImGui.InputInt("Reserva mínima Gold", ref this.angeAuto.MinGoldReserve, 5000, 25000);
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90f);
+            ImGui.InputInt("Delay ms##AngDel", ref this.angeAuto.StepDelayMs, 20, 50);
+
+            var c = this.angeAuto.Coords;
+            void CalBtn(string slot, string label, int x, int y)
+            {
+                var isActive = string.Equals(this.angeAuto.ActiveCaptureSlot, slot, StringComparison.Ordinal);
+                if (isActive) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.85f, 0.5f, 0.1f, 1f));
+                if (ImGui.SmallButton($"{label} ({x},{y})##cal_{slot}"))
+                {
+                    this.angeAuto.ActiveCaptureSlot = slot;
+                }
+
+                if (isActive) ImGui.PopStyleColor();
+            }
+
+            CalBtn("IWant", "I Want", c.IWantBoxX, c.IWantBoxY);
+            ImGui.SameLine();
+            CalBtn("IHave", "I Have", c.IHaveBoxX, c.IHaveBoxY);
+            ImGui.SameLine();
+            CalBtn("Search", "Busca", c.SearchInputX, c.SearchInputY);
+            ImGui.SameLine();
+            CalBtn("First", "1º Item", c.FirstResultX, c.FirstResultY);
+
+            CalBtn("WantQty", "Qty Want", c.WantQtyX, c.WantQtyY);
+            ImGui.SameLine();
+            CalBtn("HaveQty", "Qty Have", c.HaveQtyX, c.HaveQtyY);
+            ImGui.SameLine();
+            CalBtn("Place", "Place Order", c.PlaceOrderX, c.PlaceOrderY);
+            ImGui.SameLine();
+            CalBtn("Claim", "Claim Slot", c.ClaimSlotX, c.ClaimSlotY);
+
+            ImGui.Separator();
+            if (Core.GHSettings.ReadOnlyMode)
+            {
+                ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), "ReadOnlyMode ativo — execução bloqueada.");
+            }
+            else if (this.angeAuto.IsRunning)
+            {
+                if (ImGui.Button("■ PARAR AUTO-TRADER (ESC / F9)##AngStop"))
+                {
+                    this.angeAuto.Stop();
+                }
+            }
+            else
+            {
+                if (ImGui.Button("▶ EXECUTAR FILA (F9)##AngStart"))
+                {
+                    this.angeAuto.Start(
+                        () => this.isAlvaExchangeOpen,
+                        () => this.liveCompletedOrderCount,
+                        order => this.flipLedger.AddTrade(order.WantItem, order.WantQty, order.HaveQty, order.HaveQty + order.EstProfitEx, order.StrategyTag));
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Limpar Fila##AngClr"))
+                {
+                    this.angeAuto.ClearQueue();
+                }
+            }
+
+            ImGui.TextDisabled($"Status: {this.angeAuto.Status}");
+            if (this.angeAuto.Queue.Count > 0)
+            {
+                ImGui.Separator();
+                for (var i = 0; i < this.angeAuto.Queue.Count; i++)
+                {
+                    var q = this.angeAuto.Queue[i];
+                    ImGui.TextUnformatted($"{i + 1}. [{q.StrategyTag}] {q.WantQty}x {q.WantItem} <- {q.HaveQty} {q.HaveItem} (est +{q.EstProfitEx:0.#} ex)");
+                }
+            }
         }
 
         private void DrawAlvaFlipLedgerTab(ArbitrageSnapshot? snap, FlipLedgerSummary summary, double exPerDiv)
