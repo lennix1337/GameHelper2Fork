@@ -26,7 +26,8 @@ namespace ExpeditionPlanner
 
     /// <summary>
     ///     Read-only Expedition explosive chain and remnant planner with 3D world overlay,
-    ///     Tab Large Map projection, persistent AreaHash cache, and background sleeping-entity scan + solver.
+    ///     Tab Large Map projection, far-away SleepingEntities pricing (via LootValue cache),
+    ///     persistent AreaHash cache, auto-hide on detonation, and background solver.
     /// </summary>
     public sealed class ExpeditionPlannerCore : PCore<ExpeditionPlannerSettings>
     {
@@ -38,15 +39,18 @@ namespace ExpeditionPlanner
 
         private readonly Dictionary<uint, ExpeditionTarget> cachedTargets = new();
         private readonly Dictionary<uint, Vector2> cachedPlaced = new();
+        private readonly HashSet<uint> completedEntityIds = new();
         private readonly Dictionary<(string Text, int SizeBucket), Vector2> textSizeCache = new();
-        private readonly ConcurrentQueue<(uint Id, ExpeditionTarget Target, bool IsDetonator, bool IsExplosive, float Height)> sleepingMatches = new();
+        private readonly ConcurrentQueue<(uint Id, ExpeditionTarget Target, bool IsDetonator, bool IsExplosive, bool IsCompleted, float Height)> sleepingMatches = new();
 
         private volatile PlannedBlast[] plannedBlasts = Array.Empty<PlannedBlast>();
+        private ExpeditionPricing? pricing;
         private string[] dangerousKeywords = Array.Empty<string>();
         private string[] goodKeywords = Array.Empty<string>();
         private string observedAreaHash = string.Empty;
         private Vector2? detonatorWorld;
         private float detonatorHeight;
+        private bool encounterCompleted;
         private long nextScanTickMs;
         private long nextSleepingScanTickMs;
         private bool forceRecompute = true;
@@ -74,6 +78,7 @@ namespace ExpeditionPlanner
                 }
             }
 
+            this.pricing = new ExpeditionPricing(this.DllDirectory);
             this.RebuildKeywordLists();
             this.onAreaChangeCoroutine = CoroutineHandler.Start(this.OnAreaChange());
         }
@@ -121,7 +126,7 @@ namespace ExpeditionPlanner
             ImGui.Separator();
 
             ImGui.DragFloat("Badge Font Scale", ref this.Settings.BadgeFontScale, 0.05f, 1.0f, 2.5f, "%.2f");
-            ImGui.DragFloat("Est. Ex per Remnant", ref this.Settings.EstExPerRemnant, 0.25f, 0f, 50f, "%.2f");
+            ImGui.DragFloat("Est. Ex per Remnant (fallback)", ref this.Settings.EstExPerRemnant, 0.25f, 0f, 50f, "%.2f");
             ImGui.DragFloat("Est. Ex Good Remnant Bonus", ref this.Settings.EstExGoodRemnantBonus, 0.25f, 0f, 100f, "%.2f");
             ImGui.DragFloat("Est. Ex per Runic Monster", ref this.Settings.EstExPerRunic, 0.25f, 0f, 50f, "%.2f");
             ImGui.DragFloat("Est. Ex per Chest", ref this.Settings.EstExPerChest, 0.25f, 0f, 50f, "%.2f");
@@ -169,7 +174,19 @@ namespace ExpeditionPlanner
                 this.ResetAreaCache(area.AreaHash);
             }
 
+            // Trigger an immediate sleeping scan upon entering a map so far-away rune stations appear right away.
+            if (this.Settings.ScanSleepingEntities && this.nextSleepingScanTickMs == 0)
+            {
+                this.nextSleepingScanTickMs = Environment.TickCount64 + SleepingScanIntervalMs;
+                this.StartSleepingScan(area);
+            }
+
             this.DrainSleepingMatches();
+
+            if (this.encounterCompleted)
+            {
+                return;
+            }
 
             var nowMs = Environment.TickCount64;
             if (Core.Process.Foreground && (this.forceRecompute || nowMs >= this.nextScanTickMs))
@@ -184,7 +201,7 @@ namespace ExpeditionPlanner
                 this.StartSleepingScan(area);
             }
 
-            if (this.cachedTargets.Count == 0 && !this.detonatorWorld.HasValue)
+            if (this.encounterCompleted || (this.cachedTargets.Count == 0 && !this.detonatorWorld.HasValue))
             {
                 return;
             }
@@ -199,7 +216,7 @@ namespace ExpeditionPlanner
                 this.DrawLargeMapOverlay(area);
             }
 
-            if (this.Settings.ShowSummaryWindow)
+            if (this.Settings.ShowSummaryWindow && this.cachedTargets.Count > 0)
             {
                 this.DrawSummaryWindow();
             }
@@ -219,6 +236,7 @@ namespace ExpeditionPlanner
             this.observedAreaHash = newAreaHash;
             this.cachedTargets.Clear();
             this.cachedPlaced.Clear();
+            this.completedEntityIds.Clear();
             while (this.sleepingMatches.TryDequeue(out _))
             {
             }
@@ -226,6 +244,7 @@ namespace ExpeditionPlanner
             this.plannedBlasts = Array.Empty<PlannedBlast>();
             this.detonatorWorld = null;
             this.detonatorHeight = 0f;
+            this.encounterCompleted = false;
             this.lastSignature = 0;
             this.forceRecompute = true;
             this.nextSleepingScanTickMs = 0;
@@ -246,26 +265,64 @@ namespace ExpeditionPlanner
 
         private void DrainSleepingMatches()
         {
-            var added = false;
+            var changed = false;
             while (this.sleepingMatches.TryDequeue(out var m))
             {
-                if (m.IsDetonator && !this.detonatorWorld.HasValue)
+                if (m.IsDetonator)
                 {
-                    this.detonatorWorld = m.Target.WorldPos;
-                    this.detonatorHeight = m.Height;
-                    added = true;
+                    if (m.IsCompleted)
+                    {
+                        this.encounterCompleted = true;
+                        this.plannedBlasts = Array.Empty<PlannedBlast>();
+                        this.cachedTargets.Clear();
+                        return;
+                    }
+
+                    if (!this.detonatorWorld.HasValue)
+                    {
+                        this.detonatorWorld = m.Target.WorldPos;
+                        this.detonatorHeight = m.Height;
+                        changed = true;
+                    }
+
+                    continue;
                 }
-                else if (m.IsExplosive && this.cachedPlaced.TryAdd(m.Id, m.Target.WorldPos))
+
+                if (m.IsExplosive)
                 {
-                    added = true;
+                    if (this.cachedPlaced.TryAdd(m.Id, m.Target.WorldPos))
+                    {
+                        changed = true;
+                    }
+
+                    continue;
                 }
-                else if (!m.IsDetonator && !m.IsExplosive && this.cachedTargets.TryAdd(m.Id, m.Target))
+
+                if (m.IsCompleted)
                 {
-                    added = true;
+                    if (this.completedEntityIds.Add(m.Id) && this.cachedTargets.Remove(m.Id))
+                    {
+                        changed = true;
+                    }
+
+                    continue;
+                }
+
+                if (this.completedEntityIds.Contains(m.Id))
+                {
+                    continue;
+                }
+
+                if (!this.cachedTargets.TryGetValue(m.Id, out var prev) ||
+                    (m.Target.KnownExValue > prev.KnownExValue) ||
+                    (prev.Label == "Remnant" && m.Target.Label != "Remnant"))
+                {
+                    this.cachedTargets[m.Id] = m.Target;
+                    changed = true;
                 }
             }
 
-            if (added)
+            if (changed)
             {
                 this.forceRecompute = true;
             }
@@ -279,6 +336,9 @@ namespace ExpeditionPlanner
             }
 
             var expectedHash = this.observedAreaHash;
+            var areaLevel = area.CurrentAreaLevel;
+            var localPricing = this.pricing;
+
             this.pendingSleepingScan = Task.Run(() =>
             {
                 try
@@ -300,34 +360,63 @@ namespace ExpeditionPlanner
                             var path = entity.Path ?? string.Empty;
                             var worldPos = new Vector2(render.WorldPosition.X, render.WorldPosition.Y);
                             var height = render.WorldPosition.Z;
+                            var iconComplete = entity.TryGetComponent<MinimapIcon>(out var icon) && icon.IsEncounterComplete();
 
-                            if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase) ||
-                                path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
+                            if (path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
                             {
-                                this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Marker, 0f, false, false, "DET"), true, false, height));
+                                if (iconComplete)
+                                {
+                                    this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, 0f, false, false, string.Empty), false, false, true, height));
+                                    return;
+                                }
+
+                                var target = this.BuildRuneStationTarget(entity, worldPos, height, areaLevel, localPricing);
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, false, height));
+                                return;
                             }
-                            else if (path.Contains("Explosive", StringComparison.OrdinalIgnoreCase))
+
+                            if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase))
                             {
-                                this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Marker, 0f, false, false, "EXP"), false, true, height));
+                                var detDone = iconComplete || (entity.TryGetComponent<Transitionable>(out var trans) && trans.CurrentState > 0);
+                                this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Marker, 0f, false, false, "DET"), true, false, detDone, height));
+                                return;
                             }
-                            else if (path.Contains("Remnant", StringComparison.OrdinalIgnoreCase) ||
-                                     path.Contains("Relic", StringComparison.OrdinalIgnoreCase))
+
+                            if (path.Contains("Explosive", StringComparison.OrdinalIgnoreCase))
                             {
+                                this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Marker, 0f, false, false, "EXP"), false, true, false, height));
+                                return;
+                            }
+
+                            if (path.Contains("Remnant", StringComparison.OrdinalIgnoreCase) ||
+                                path.Contains("Relic", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (iconComplete)
+                                {
+                                    this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, 0f, false, false, string.Empty), false, false, true, height));
+                                    return;
+                                }
+
                                 var target = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, this.Settings.RemnantWeight, false, false, "Remnant");
-                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, height));
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, false, height));
+                                return;
                             }
-                            else if (path.Contains("ExpeditionMarker", StringComparison.OrdinalIgnoreCase))
+
+                            if (path.Contains("ExpeditionMarker", StringComparison.OrdinalIgnoreCase))
                             {
                                 var isRunic = path.Contains("Runic", StringComparison.OrdinalIgnoreCase);
                                 var kind = isRunic ? ExpeditionTargetKind.RunicMonster : ExpeditionTargetKind.Marker;
                                 var weight = isRunic ? this.Settings.RunicMonsterWeight : this.Settings.ChestWeight;
                                 var target = new ExpeditionTarget(entity.Id, worldPos, height, kind, weight, false, false, isRunic ? "Runic" : "Marker");
-                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, height));
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, iconComplete, height));
+                                return;
                             }
-                            else if (entity.EntitySubtype == EntitySubtypes.ExpeditionChest)
+
+                            if (entity.EntitySubtype == EntitySubtypes.ExpeditionChest)
                             {
+                                var opened = iconComplete || (entity.TryGetComponent<Chest>(out var chest) && chest.IsOpened);
                                 var target = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Chest, this.Settings.ChestWeight, false, false, "Chest");
-                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, height));
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, opened, height));
                             }
                         });
                 }
@@ -338,9 +427,41 @@ namespace ExpeditionPlanner
             });
         }
 
+        private ExpeditionTarget BuildRuneStationTarget(
+            Entity entity,
+            Vector2 worldPos,
+            float height,
+            int areaLevel,
+            ExpeditionPricing? localPricing)
+        {
+            var knownEx = 0f;
+            var label = "Runestone";
+            var isGood = false;
+
+            if (localPricing != null &&
+                entity.TryGetComponent<StateMachine>(out var sm) &&
+                sm.TryReadRuneStation(out var station))
+            {
+                if (localPricing.TryPriceRuneStation(station, areaLevel, out var ex, out var pricedLabel))
+                {
+                    knownEx = ex;
+                    label = pricedLabel;
+                    isGood = ex >= 10f;
+                }
+                else if (!string.IsNullOrEmpty(pricedLabel))
+                {
+                    label = pricedLabel;
+                }
+            }
+
+            var score = this.Settings.RemnantWeight + (knownEx > 0f ? MathF.Min(knownEx * 0.5f, 40f) : 0f);
+            return new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, score, false, isGood, label, knownEx);
+        }
+
         private void ScanAwakeAndSchedulePlan(AreaInstance area)
         {
             var changed = false;
+            var areaLevel = area.CurrentAreaLevel;
 
             foreach (var kv in area.AwakeEntities)
             {
@@ -358,12 +479,50 @@ namespace ExpeditionPlanner
 
                 var worldPos = new Vector2(render.WorldPosition.X, render.WorldPosition.Y);
                 var height = render.WorldPosition.Z;
+                var iconComplete = entity.TryGetComponent<MinimapIcon>(out var icon) && icon.IsEncounterComplete();
+
+                if (path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (iconComplete)
+                    {
+                        if (this.completedEntityIds.Add(entity.Id) && this.cachedTargets.Remove(entity.Id))
+                        {
+                            changed = true;
+                        }
+
+                        continue;
+                    }
+
+                    if (this.completedEntityIds.Contains(entity.Id))
+                    {
+                        continue;
+                    }
+
+                    var stationTarget = this.BuildRuneStationTarget(entity, worldPos, height, areaLevel, this.pricing);
+                    if (!this.cachedTargets.TryGetValue(entity.Id, out var prevStation) ||
+                        MathF.Abs(prevStation.KnownExValue - stationTarget.KnownExValue) > 0.05f ||
+                        prevStation.Label != stationTarget.Label)
+                    {
+                        this.cachedTargets[entity.Id] = stationTarget;
+                        changed = true;
+                    }
+
+                    continue;
+                }
 
                 if (path.Contains("Expedition", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase) ||
-                        path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
+                    if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase))
                     {
+                        var detDone = iconComplete || (entity.TryGetComponent<Transitionable>(out var trans) && trans.CurrentState > 0);
+                        if (detDone)
+                        {
+                            this.encounterCompleted = true;
+                            this.plannedBlasts = Array.Empty<PlannedBlast>();
+                            this.cachedTargets.Clear();
+                            return;
+                        }
+
                         if (!this.detonatorWorld.HasValue || Vector2.DistanceSquared(this.detonatorWorld.Value, worldPos) > 1f)
                         {
                             this.detonatorWorld = worldPos;
@@ -387,6 +546,21 @@ namespace ExpeditionPlanner
                     if (path.Contains("Remnant", StringComparison.OrdinalIgnoreCase) ||
                         path.Contains("Relic", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (iconComplete)
+                        {
+                            if (this.completedEntityIds.Add(entity.Id) && this.cachedTargets.Remove(entity.Id))
+                            {
+                                changed = true;
+                            }
+
+                            continue;
+                        }
+
+                        if (this.completedEntityIds.Contains(entity.Id))
+                        {
+                            continue;
+                        }
+
                         var (score, isDangerous, isGood, label) = this.EvaluateRemnant(entity);
                         var updated = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, score, isDangerous, isGood, label);
                         if (!this.cachedTargets.TryGetValue(entity.Id, out var prev) ||
@@ -403,6 +577,21 @@ namespace ExpeditionPlanner
 
                     if (path.Contains("ExpeditionMarker", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (iconComplete)
+                        {
+                            if (this.completedEntityIds.Add(entity.Id) && this.cachedTargets.Remove(entity.Id))
+                            {
+                                changed = true;
+                            }
+
+                            continue;
+                        }
+
+                        if (this.completedEntityIds.Contains(entity.Id))
+                        {
+                            continue;
+                        }
+
                         var isRunic = path.Contains("Runic", StringComparison.OrdinalIgnoreCase);
                         var kind = isRunic ? ExpeditionTargetKind.RunicMonster : ExpeditionTargetKind.Marker;
                         var weight = isRunic ? this.Settings.RunicMonsterWeight : this.Settings.ChestWeight;
@@ -418,6 +607,22 @@ namespace ExpeditionPlanner
 
                 if (entity.EntitySubtype == EntitySubtypes.ExpeditionChest)
                 {
+                    var opened = iconComplete || (entity.TryGetComponent<Chest>(out var chest) && chest.IsOpened);
+                    if (opened)
+                    {
+                        if (this.completedEntityIds.Add(entity.Id) && this.cachedTargets.Remove(entity.Id))
+                        {
+                            changed = true;
+                        }
+
+                        continue;
+                    }
+
+                    if (this.completedEntityIds.Contains(entity.Id))
+                    {
+                        continue;
+                    }
+
                     var target = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Chest, this.Settings.ChestWeight, false, false, "Chest");
                     if (this.cachedTargets.TryAdd(entity.Id, target))
                     {
@@ -443,6 +648,7 @@ namespace ExpeditionPlanner
                 sig.Add(t.Id);
                 sig.Add(t.IsDangerous);
                 sig.Add(t.IsGood);
+                sig.Add((int)MathF.Round(t.KnownExValue * 10f));
             }
 
             var currentSig = sig.ToHashCode();
@@ -493,7 +699,7 @@ namespace ExpeditionPlanner
                         bytesPerRow,
                         settingsSnapshot);
 
-                    if (string.Equals(this.observedAreaHash, expectedHash, StringComparison.Ordinal))
+                    if (string.Equals(this.observedAreaHash, expectedHash, StringComparison.Ordinal) && !this.encounterCompleted)
                     {
                         this.plannedBlasts = result.ToArray();
                     }
@@ -819,6 +1025,11 @@ namespace ExpeditionPlanner
 
         private float EstimateTargetEx(ExpeditionTarget target)
         {
+            if (target.KnownExValue > 0f)
+            {
+                return target.KnownExValue;
+            }
+
             return target.Kind switch
             {
                 ExpeditionTargetKind.Remnant => this.Settings.EstExPerRemnant + (target.IsGood ? this.Settings.EstExGoodRemnantBonus : 0f),
@@ -875,8 +1086,21 @@ namespace ExpeditionPlanner
                 var dangerCount = 0;
                 var chestCount = 0;
                 var runicCount = 0;
+                var realPricedTotalEx = 0f;
+                var bestStationLabel = string.Empty;
+                var bestStationEx = 0f;
                 foreach (var t in this.cachedTargets.Values)
                 {
+                    if (t.KnownExValue > 0f)
+                    {
+                        realPricedTotalEx += t.KnownExValue;
+                        if (t.KnownExValue > bestStationEx)
+                        {
+                            bestStationEx = t.KnownExValue;
+                            bestStationLabel = t.Label;
+                        }
+                    }
+
                     switch (t.Kind)
                     {
                         case ExpeditionTargetKind.Remnant:
@@ -927,7 +1151,13 @@ namespace ExpeditionPlanner
                     }
                 }
 
-                ImGui.TextColored(new Vector4(0.35f, 1f, 0.5f, 1f), $"Est. Gain: ~{totalEstEx:0.0} ex");
+                var shownEx = totalEstEx > 0f ? totalEstEx : realPricedTotalEx;
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.5f, 1f), $"Est. Gain: ~{shownEx:0.0} ex");
+                if (bestStationEx > 0f)
+                {
+                    ImGui.TextColored(new Vector4(1f, 0.85f, 0.3f, 1f), $"Top: {bestStationLabel}");
+                }
+
                 ImGui.Text($"Planned Hits: {plannedRemnants} rem ({plannedGoodRemnants} good), {plannedRunic} runic, {plannedChests} chests");
                 ImGui.Text($"Area Cache — Remnants: {remnantCount}  Chests: {chestCount}  Runic: {runicCount}");
                 if (dangerCount > 0)

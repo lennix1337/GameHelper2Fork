@@ -24,7 +24,8 @@ namespace ExpeditionPlanner
         float BaseScore,
         bool IsDangerous,
         bool IsGood,
-        string Label);
+        string Label,
+        float KnownExValue = 0f);
 
     public sealed record PlannedBlast(
         int Index,

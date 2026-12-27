@@ -12,6 +12,11 @@
 
   <ItemGroup>
     <PackageReference Include="ImGui.NET" Version="1.91.6.1" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="..\LootValue\expedition2_recipes.json" Link="expedition2_recipes.json" />
   </ItemGroup>
 
   <ItemGroup>
