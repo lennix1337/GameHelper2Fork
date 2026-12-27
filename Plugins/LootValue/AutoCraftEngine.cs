@@ -454,8 +454,8 @@ namespace LootValue
                     return First(orbs, "Alch", "Transmute");
                 case Rarity.Magic:
                     return explicitCount < 2
-                        ? First(orbs, "Augment", "Regal")
-                        : First(orbs, "Regal");
+                        ? First(orbs, "Augment", "Regal", "Alch")
+                        : First(orbs, "Regal", "Alch");
                 case Rarity.Rare:
                     var eval = RareItemEvaluator.EvaluateMods(mods.ExplicitMods, explicitCount, isWeapon, 0);
                     var score = eval?.Score ?? 0;
@@ -465,7 +465,7 @@ namespace LootValue
                         if (ex.HasValue) return ex;
                     }
 
-                    return First(orbs, "Chaos", "Scour");
+                    return First(orbs, "Chaos");
                 default:
                     return null;
             }

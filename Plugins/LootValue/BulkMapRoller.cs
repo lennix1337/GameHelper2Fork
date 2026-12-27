@@ -32,7 +32,6 @@ namespace LootValue
             "Regal",
             "Exalt",
             "Chaos",
-            "Scour",
             "Vaal",
         };
 
@@ -528,13 +527,24 @@ namespace LootValue
             var hasDanger = ItemModHelper.GetDangerousWaystoneTag(item, dangerousCsv) != null;
             if (hasDanger)
             {
-                var rerollOrb = mods.Rarity == Rarity.Rare ? First(orbs, "Chaos", "Scour") : First(orbs, "Scour", "Chaos");
-                if (!rerollOrb.HasValue)
+                if (mods.Rarity == Rarity.Magic)
                 {
-                    blockReason = "Mod perigoso: falta Chaos/Scour";
+                    var alch = First(orbs, "Alch");
+                    if (!alch.HasValue)
+                    {
+                        blockReason = "Mod perigoso (Magic): falta Alch";
+                    }
+
+                    return alch;
                 }
 
-                return rerollOrb;
+                var chaos = First(orbs, "Chaos");
+                if (!chaos.HasValue)
+                {
+                    blockReason = "Mod perigoso (Rare): falta Chaos";
+                }
+
+                return chaos;
             }
 
             if (mods.ExplicitMods.Count >= minMods)

@@ -2347,7 +2347,6 @@ namespace LootValue
             if (probe.Contains("Exalted", StringComparison.OrdinalIgnoreCase)) return "Exalt";
             if (probe.Contains("Chaos Orb", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyChaos", StringComparison.OrdinalIgnoreCase)) return "Chaos";
             if (probe.Contains("Alchemy", StringComparison.OrdinalIgnoreCase)) return "Alch";
-            if (probe.Contains("Scouring", StringComparison.OrdinalIgnoreCase)) return "Scour";
             if (probe.Contains("Vaal Orb", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyVaal", StringComparison.OrdinalIgnoreCase)) return "Vaal";
             return null;
         }
