@@ -39,6 +39,19 @@ namespace GameHelper.Utils
     }
 
     /// <summary>
+    ///     Danger tier for PoE2 GroundEffect entities so non-damaging utility surfaces
+    ///     (Shocked, Chilled, Tar, Web, Consecrated) never trigger danger warnings or auto-dodge.
+    /// </summary>
+    public enum GroundEffectKind
+    {
+        Ignored = 0,
+        UtilityNonDamaging = 1,
+        BurningIgnited = 2,
+        ChaosCausticDegen = 3,
+        BloodOrBossLethal = 4,
+    }
+
+    /// <summary>
     ///     Single source of truth for PoE2 hazard entity paths and heavy boss/rare telegraph
     ///     animations, shared across visual overlays (WorldDrawing) and emergency triggers (AutoHotKeyTrigger).
     /// </summary>
@@ -50,6 +63,32 @@ namespace GameHelper.Utils
             "Banner", "Aura", "Flask", "Charm", "Shrine", "Buff", "Consecrated",
             "Offering", "Spectre", "Golem", "Squire", "TempestBell", "Herald",
             "Portal", "Hideout", "Metadata/Characters/", "Metadata/NPC/",
+        };
+
+        private static readonly string[] UtilityGroundKeywords =
+        {
+            "Shock", "Chill", "FrozenGround", "IceGround", "FrostGround",
+            "Tar", "Web", "Mud", "Slow", "Smoke", "Fog", "Hinder", "Maim",
+            "Sacred", "Heal", "Sanctif", "Water", "Rain",
+        };
+
+        private static readonly string[] BloodOrBossGroundKeywords =
+        {
+            "Blood", "Bleed", "Crimson", "Sanguine", "Void", "Abyss", "Lava",
+            "Magma", "Vortex", "Laser", "Beam", "Ruin", "Searing", "Drowning",
+            "Arbiter", "Xesht", "Zarokh", "Sevira", "Boss", "Fissure", "Meteor",
+            "Volcano", "Storm",
+        };
+
+        private static readonly string[] ChaosCausticGroundKeywords =
+        {
+            "Caustic", "Poison", "Toxic", "Acid", "Gas", "Blight", "Plague",
+            "Venom", "Desecrat", "Chaos", "Miasma", "Decay", "Wither", "Corrupt", "Necro",
+        };
+
+        private static readonly string[] BurningGroundKeywords =
+        {
+            "Ignit", "Burn", "Fire", "Flame", "Cinder", "Ember", "Scorch",
         };
 
         private static readonly string[] HazardKeywords =
@@ -145,6 +184,52 @@ namespace GameHelper.Utils
 
         /// <summary>Returns true if <paramref name="path"/> matches an explicit hostile one-shot bomb/volatile/boss hazard.</summary>
         public static bool IsLethalOneShotHazardPath(string? path) => IsHazardPath(path);
+
+        /// <summary>
+        ///     Classifies a PoE2 <c>GroundEffect</c> entity path by actual danger tier using a strict allowlist.
+        ///     Shocked, Chilled, Tar, Web, and Consecrated surfaces never rank as damaging hazards.
+        /// </summary>
+        public static GroundEffectKind ClassifyGroundEffectPath(string? path)
+        {
+            if (string.IsNullOrEmpty(path) || IsPlayerOrAllyEffectPath(path))
+            {
+                return GroundEffectKind.Ignored;
+            }
+
+            foreach (var kw in UtilityGroundKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return GroundEffectKind.UtilityNonDamaging;
+                }
+            }
+
+            foreach (var kw in BloodOrBossGroundKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return GroundEffectKind.BloodOrBossLethal;
+                }
+            }
+
+            foreach (var kw in ChaosCausticGroundKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return GroundEffectKind.ChaosCausticDegen;
+                }
+            }
+
+            foreach (var kw in BurningGroundKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return GroundEffectKind.BurningIgnited;
+                }
+            }
+
+            return GroundEffectKind.Ignored;
+        }
 
         /// <summary>Returns true if <paramref name="path"/> matches a hostile ranged/artillery unit for Conquerors Sieges.</summary>
         public static bool IsSiegeRangedPath(string? path)

@@ -75,6 +75,17 @@ namespace WorldDrawing
             ImGui.Checkbox("Show overhead Rare mod tags", ref this.Settings.ShowRareModTags);
             ImGui.Checkbox("Show Combo WeakAura pill under character", ref this.Settings.ShowComboWeakAura);
             ImGui.Checkbox("Show exact GroundEffect hitboxes (zword radius)", ref this.Settings.ShowGroundEffectHitboxes);
+            if (this.Settings.ShowGroundEffectHitboxes)
+            {
+                ImGui.Indent();
+                ImGui.Checkbox("Blood / Boss / Void / Lava##GeBoss", ref this.Settings.GroundShowBloodAndBoss);
+                ImGui.SameLine();
+                ImGui.Checkbox("Chaos / Caustic / Desecrated##GeChaos", ref this.Settings.GroundShowChaosAndCaustic);
+                ImGui.Checkbox("Ignited / Burning Ground##GeBurn", ref this.Settings.GroundShowBurningIgnited);
+                ImGui.SameLine();
+                ImGui.Checkbox("Shocked / Chilled / Tar (sem dano)##GeUtil", ref this.Settings.GroundShowUtilityShockChill);
+                ImGui.Unindent();
+            }
             ImGui.Checkbox("Show Post-Death Loot Shield countdown rings", ref this.Settings.ShowPostDeathLootShield);
             ImGui.Checkbox("Show Class Tactical HUD (Shadow Stealth / Duelist Stance & Squire)", ref this.Settings.ShowClassTacticalHud);
             ImGui.Checkbox("Show Pinnacle & Warlord Boss Script Coach", ref this.Settings.ShowPinnacleBossCoach);
@@ -97,6 +108,7 @@ namespace WorldDrawing
                 ImGui.Checkbox("Desviar de Boss Unico##UiDodBoss", ref this.Settings.UltraInstinctDodgeOnUniqueBoss);
                 ImGui.SameLine();
                 ImGui.Checkbox("Desviar de Volatile/One-Shot##UiDodVol", ref this.Settings.UltraInstinctDodgeOnOneShotVolatile);
+                ImGui.Checkbox("Desviar de Ground Letal (Boss/Blood/Void)##UiDodGe", ref this.Settings.UltraInstinctDodgeOnLethalGround);
                 ImGui.SliderFloat("Cast minimo Boss (s)##UiCastMin", ref this.Settings.UltraInstinctMinCastSec, 0.1f, 1.5f, "%.2f");
                 ImGui.SliderFloat("Fuse max Volatile (s)##UiFuseMax", ref this.Settings.UltraInstinctMaxFuseSec, 0.2f, 1.5f, "%.2f");
                 ImGui.SliderFloat("Raio gatilho (grid)##UiTrigRad", ref this.Settings.UltraInstinctTriggerRadius, 5f, 20f, "%.1f");
@@ -400,9 +412,40 @@ namespace WorldDrawing
                     entity.TryGetComponent<GroundEffect>(out var ge) &&
                     ge.IsActiveEffect)
                 {
+                    var geKind = CombatThreatClassifier.ClassifyGroundEffectPath(path);
+                    var shouldShow = geKind switch
+                    {
+                        GroundEffectKind.BloodOrBossLethal => this.Settings.GroundShowBloodAndBoss,
+                        GroundEffectKind.ChaosCausticDegen => this.Settings.GroundShowChaosAndCaustic,
+                        GroundEffectKind.BurningIgnited => this.Settings.GroundShowBurningIgnited,
+                        GroundEffectKind.UtilityNonDamaging => this.Settings.GroundShowUtilityShockChill,
+                        _ => false,
+                    };
+
+                    if (!shouldShow)
+                    {
+                        if (this.Settings.ShowHazardDebugPaths && entityScreen != Vector2.Zero && !string.IsNullOrEmpty(path))
+                        {
+                            var shortPath = path.Length > 38 ? path[^38..] : path;
+                            draw.AddText(entityScreen, 0x88AAAAAAu, $"[IGN:{geKind}] {shortPath}");
+                        }
+
+                        continue;
+                    }
+
                     var geRadiusGrid = ge.RadiusGrid;
-                    this.activeDangerZones.Add((entityGrid, geRadiusGrid));
-                    this.activePostDeathHazards.Add((entityGrid, geRadiusGrid, -1f));
+                    if (geKind != GroundEffectKind.UtilityNonDamaging && geKind != GroundEffectKind.Ignored)
+                    {
+                        this.activeDangerZones.Add((entityGrid, geRadiusGrid));
+                        this.activePostDeathHazards.Add((entityGrid, geRadiusGrid, -1f));
+                    }
+
+                    if (this.Settings.UltraInstinctDodgeOnLethalGround && geKind == GroundEffectKind.BloodOrBossLethal)
+                    {
+                        var trigR = Math.Clamp(this.Settings.UltraInstinctTriggerRadius, 5f, 20f);
+                        this.lethalDodgeZones.Add((entityGrid, Math.Min(geRadiusGrid, trigR), "BOSS GROUND"));
+                    }
+
                     if (entityScreen != Vector2.Zero)
                     {
                         var edgeWorld = new StdTuple3D<float>
@@ -415,8 +458,20 @@ namespace WorldDrawing
                         var pxRadius = edgeScreen != Vector2.Zero
                             ? Math.Clamp(Vector2.Distance(entityScreen, edgeScreen), 16f, 220f)
                             : 38f;
-                        draw.AddCircleFilled(entityScreen, pxRadius, 0x26BB33FFu);
-                        draw.AddCircle(entityScreen, pxRadius, 0xC8CC44FFu, 28, 2.0f);
+                        var (fillCol, ringCol) = geKind switch
+                        {
+                            GroundEffectKind.BloodOrBossLethal => (0x331818FFu, 0xDD3333FFu),
+                            GroundEffectKind.ChaosCausticDegen => (0x26BB33FFu, 0xC8CC44FFu),
+                            GroundEffectKind.BurningIgnited => (0x280066FFu, 0xCC2299FFu),
+                            _ => (0x1EFFFF00u, 0x99FFFF44u),
+                        };
+                        draw.AddCircleFilled(entityScreen, pxRadius, fillCol);
+                        draw.AddCircle(entityScreen, pxRadius, ringCol, 28, 2.0f);
+                        if (this.Settings.ShowHazardDebugPaths && !string.IsNullOrEmpty(path))
+                        {
+                            var shortPath = path.Length > 38 ? path[^38..] : path;
+                            draw.AddText(entityScreen + new Vector2(-60f, pxRadius * 0.4f + 6f), 0xFFCCCCCCu, $"[{geKind}] {shortPath}");
+                        }
                     }
 
                     continue;

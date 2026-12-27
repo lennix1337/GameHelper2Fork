@@ -143,6 +143,21 @@ namespace WorldDrawing
         /// <summary>Allow Ultra-Instinct to auto-dodge explicit hostile one-shot Volatiles/on-death bombs.</summary>
         public bool UltraInstinctDodgeOnOneShotVolatile = true;
 
+        /// <summary>Allow Ultra-Instinct to auto-dodge Blood/Boss/Void/Lava lethal ground pools (never Shock/Chill/Burning).</summary>
+        public bool UltraInstinctDodgeOnLethalGround = false;
+
+        /// <summary>Show Blood / Boss / Void / Lava ground effect hitboxes.</summary>
+        public bool GroundShowBloodAndBoss = true;
+
+        /// <summary>Show Chaos / Caustic / Desecrated ground effect hitboxes.</summary>
+        public bool GroundShowChaosAndCaustic = true;
+
+        /// <summary>Show Ignited / Burning ground effect hitboxes (off by default to reduce map-mod clutter).</summary>
+        public bool GroundShowBurningIgnited = false;
+
+        /// <summary>Show non-damaging Shocked / Chilled / Tar utility ground hitboxes (never triggers danger/dodge).</summary>
+        public bool GroundShowUtilityShockChill = false;
+
         /// <summary>Minimum elapsed cast time (s) before dodging a Unique Boss slam.</summary>
         public float UltraInstinctMinCastSec = 0.35f;
 
