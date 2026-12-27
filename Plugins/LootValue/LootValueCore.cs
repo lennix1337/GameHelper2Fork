@@ -6,17 +6,20 @@ namespace LootValue
 {
     using System;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.Globalization;
     using System.IO;
     using System.Linq;
     using System.Numerics;
     using System.Reflection;
     using System.Text.RegularExpressions;
+    using ClickableTransparentOverlay.Win32;
     using GameHelper;
     using GameHelper.Plugin;
     using GameHelper.RemoteEnums;
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
+    using GameHelper.Utils;
     using GameOffsets.Natives;
     using GameOffsets.Objects.UiElement;
     using ImGuiNET;
@@ -239,6 +242,7 @@ namespace LootValue
 
             ImGui.Checkbox("Ritual EV Calculator (Ex/1k Tribute)", ref this.Settings.ShowRitualEvCalculator);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
+            ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Separator();
             ImGui.Text(this.PluginText.T("section.runestones", "Runestones"));
             ImGui.Checkbox(this.PluginText.Label("settings.show_runestone_labels", "Show price on each Runeshape line", "LootValueShowRunestoneLabels"), ref this.Settings.ShowRunestoneLabels);
@@ -449,6 +453,11 @@ namespace LootValue
             if (this.Settings.ShowCurrencyExchangeOverlay)
             {
                 this.DrawCurrencyExchangeValues();
+            }
+
+            if (this.Settings.EnableTradePriceCheck && TradeApiPriceChecker.IsPopupOpen)
+            {
+                this.DrawTradePopup();
             }
 
             this.DrawRuneshapePrices();
@@ -998,6 +1007,23 @@ namespace LootValue
             var leftScroll = GetScrollFrameState(this.cachedLeftSlots);
             var rightScroll = GetScrollFrameState(this.cachedRightSlots);
             var ritualScroll = GetScrollFrameState(this.cachedRitualSlots);
+            if (this.Settings.EnableTradePriceCheck &&
+                Utils.IsKeyPressed(VK.MENU) &&
+                Utils.IsKeyPressedAndNotTimeout(VK.KEY_D, 600))
+            {
+                var hoveredAddr = GetHoveredSlotItemAddress(this.cachedLeftSlots, leftScroll);
+                if (hoveredAddr == IntPtr.Zero) hoveredAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
+                if (hoveredAddr == IntPtr.Zero) hoveredAddr = GetHoveredSlotItemAddress(this.cachedRitualSlots, ritualScroll);
+                if (hoveredAddr != IntPtr.Zero)
+                {
+                    var hoveredItem = ReadFreshItem(hoveredAddr);
+                    if (hoveredItem != null)
+                    {
+                        TradeApiPriceChecker.StartCheckItem(this.ResolveLeague(), hoveredItem);
+                    }
+                }
+            }
+
             var hidePrices = this.Settings.HideSlotPricesOnHover &&
                              (IsAnySlotHovered(this.cachedLeftSlots, leftScroll) ||
                               IsAnySlotHovered(this.cachedRightSlots, rightScroll) ||
@@ -1274,6 +1300,91 @@ namespace LootValue
             position.Y -= candidate.Scroll.ScanOffsetY;
 
             return true;
+        }
+
+        private static IntPtr GetHoveredSlotItemAddress(IReadOnlyList<SlotInfo> slots, ScrollFrameState scroll)
+        {
+            var mousePosition = ImGui.GetIO().MousePos;
+            foreach (var slot in slots)
+            {
+                var position = GetLiveSlotPosition(slot, scroll);
+                var centerY = position.Y + (slot.Size.Y * 0.5f);
+                if (centerY < scroll.ClipTop || centerY > scroll.ClipBottom) continue;
+                if (mousePosition.X >= position.X && mousePosition.X <= position.X + slot.Size.X &&
+                    mousePosition.Y >= position.Y && mousePosition.Y <= position.Y + slot.Size.Y)
+                {
+                    return slot.ItemAddress;
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private void DrawTradePopup()
+        {
+            var result = TradeApiPriceChecker.LatestResult;
+            if (result == null) return;
+
+            var open = TradeApiPriceChecker.IsPopupOpen;
+            ImGui.SetNextWindowSize(new Vector2(380f, 0f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowBgAlpha(0.92f);
+            if (ImGui.Begin("Trade Price-Check (PoE2)##LootValueTradePopup", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse))
+            {
+                ImGui.TextColored(new Vector4(1f, 0.85f, 0.35f, 1f), $"{result.ItemTitle}  [{result.League}]");
+                ImGui.Separator();
+
+                if (result.IsLoading)
+                {
+                    ImGui.Text("Querying official PoE2 Trade API...");
+                }
+                else if (!string.IsNullOrEmpty(result.Error))
+                {
+                    ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), result.Error);
+                }
+                else
+                {
+                    ImGui.TextDisabled($"Matches: {result.TotalMatches}");
+                    if (result.MatchedFilters.Count > 0)
+                    {
+                        ImGui.TextWrapped("Filters: " + string.Join(" | ", result.MatchedFilters));
+                    }
+
+                    ImGui.Separator();
+                    if (result.Listings.Count == 0)
+                    {
+                        ImGui.Text("No online listings found.");
+                    }
+                    else
+                    {
+                        foreach (var l in result.Listings)
+                        {
+                            ImGui.TextColored(new Vector4(0.45f, 1f, 0.55f, 1f), $"{l.Amount:0.##} {l.Currency}");
+                            ImGui.SameLine();
+                            ImGui.TextDisabled($"  {l.Account}");
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(result.QueryUrl) && ImGui.Button("Open in Browser"))
+                    {
+                        try
+                        {
+                            Process.Start(new ProcessStartInfo(result.QueryUrl) { UseShellExecute = true });
+                        }
+                        catch
+                        {
+                            // Ignore browser launch errors.
+                        }
+                    }
+                }
+
+                if (ImGui.IsKeyPressed(ImGuiKey.Escape))
+                {
+                    open = false;
+                }
+            }
+
+            ImGui.End();
+            TradeApiPriceChecker.IsPopupOpen = open;
         }
 
         private static bool IsAnySlotHovered(IReadOnlyList<SlotInfo> slots, ScrollFrameState scroll)

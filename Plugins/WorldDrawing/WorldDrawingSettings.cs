@@ -43,6 +43,16 @@ namespace WorldDrawing
         public float ThreatScanRadius = 90f;
 
         /// <summary>
+        ///     Show the floating Tactical Combat HUD (real-time DPS, Peak, Guard uptime, Boss TTK/state).
+        /// </summary>
+        public bool ShowCombatHud = true;
+
+        /// <summary>
+        ///     Draw overhead lethal mod tags above nearby Rare/Unique monsters.
+        /// </summary>
+        public bool ShowRareModTags = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

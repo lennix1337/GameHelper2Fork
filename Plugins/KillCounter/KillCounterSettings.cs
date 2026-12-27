@@ -31,5 +31,9 @@ namespace KillCounter
         public float HighValueExThreshold = 20f;
 
         public string CustomSoundPath = string.Empty;
+
+        public float MapCostEx = 0f;
+
+        public bool ShowStrategyAnalytics = false;
     }
 }

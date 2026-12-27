@@ -11,6 +11,7 @@ namespace WorldDrawing
     using System.Numerics;
     using Coroutine;
     using GameHelper;
+    using GameHelper.CoroutineEvents;
     using GameHelper.Plugin;
     using GameHelper.RemoteEnums;
     using GameHelper.RemoteEnums.Entity;
@@ -21,7 +22,7 @@ namespace WorldDrawing
     using Newtonsoft.Json;
 
     /// <summary>
-    /// <see cref="WorldDrawingCore"/> plugin — Boss & Threat Dodge Predictor v2.
+    /// <see cref="WorldDrawingCore"/> plugin — Boss &amp; Threat Dodge Predictor v2.
     /// </summary>
     public sealed class WorldDrawingCore : PCore<WorldDrawingSettings>
     {
@@ -47,6 +48,7 @@ namespace WorldDrawing
         private readonly Dictionary<uint, Vector2> prevEntityWorldPos = new();
         private readonly Dictionary<uint, long> hazardFirstSeenMs = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
+        private readonly CombatTacticalHud tacticalHud = new();
         private ActiveCoroutine? onAreaChangeCoroutine;
         private double lastDrawMs;
         private double peakDrawMs;
@@ -89,6 +91,9 @@ namespace WorldDrawing
             ImGui.Checkbox("Show heavy Boss/Rare telegraphs & projectile lines", ref this.Settings.ShowThreatTelegraphs);
             ImGui.Checkbox("Suggest nearest walkable LoS safe dodge spot", ref this.Settings.ShowSafeSpotSuggestion);
             ImGui.SliderFloat("Threat scan radius (grid)", ref this.Settings.ThreatScanRadius, 40f, 150f, "%.0f");
+            ImGui.Separator();
+            ImGui.Checkbox("Show Tactical Combat HUD (DPS / Guard / Boss TTK)", ref this.Settings.ShowCombatHud);
+            ImGui.Checkbox("Show overhead Rare mod tags", ref this.Settings.ShowRareModTags);
             ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
             if (ImGui.SmallButton("Reset perf peak##WdPerf"))
             {
@@ -191,7 +196,20 @@ namespace WorldDrawing
                         var alpha = (uint)(Math.Clamp(pulse * 220f, 90f, 230f)) << 24;
                         draw.AddCircleFilled(entityScreen, pxRadius, 0x002222FFu | ((uint)(pulse * 55f) << 24));
                         draw.AddCircle(entityScreen, pxRadius, 0x003333FFu | alpha, 28, 2.5f);
-                        draw.AddText(entityScreen - new Vector2(28f, 8f), 0xFFFFFFFFu, $"!HAZ {ageSec:0.0}s");
+                        if (entity.TryGetComponent<DiesAfterTime>(out var dat) && dat.HasValidTimer)
+                        {
+                            var remainingFrac = 1f - dat.Progress;
+                            var startAngle = -MathF.PI * 0.5f;
+                            var endAngle = startAngle + (MathF.PI * 2f * remainingFrac);
+                            var fuseColor = dat.TimeLeft <= 0.8f ? 0xFF2222FFu : 0xFF00DDFFu;
+                            draw.PathArcTo(entityScreen, pxRadius + 3f, startAngle, endAngle, 28);
+                            draw.PathStroke(fuseColor, ImDrawFlags.None, 3.5f);
+                            draw.AddText(entityScreen - new Vector2(36f, 8f), 0xFFFFFFFFu, $"!BOOM {dat.TimeLeft:0.1}s");
+                        }
+                        else
+                        {
+                            draw.AddText(entityScreen - new Vector2(28f, 8f), 0xFFFFFFFFu, $"!HAZ {ageSec:0.0}s");
+                        }
                     }
 
                     continue;
@@ -312,6 +330,11 @@ namespace WorldDrawing
                     this.prevEntityWorldPos.Remove(id);
                     this.hazardFirstSeenMs.Remove(id);
                 }
+            }
+
+            if (this.Settings.ShowCombatHud || this.Settings.ShowRareModTags)
+            {
+                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags);
             }
 
             sw.Stop();
@@ -489,6 +512,7 @@ namespace WorldDrawing
             this.prevEntityWorldPos.Clear();
             this.hazardFirstSeenMs.Clear();
             this.activeDangerZones.Clear();
+            this.tacticalHud.Reset();
         }
     }
 }

@@ -1,0 +1,410 @@
+namespace WorldDrawing
+{
+    using System;
+    using System.Collections.Generic;
+    using System.Linq;
+    using System.Numerics;
+    using GameHelper;
+    using GameHelper.RemoteEnums;
+    using GameHelper.RemoteEnums.Entity;
+    using GameHelper.RemoteObjects.Components;
+    using GameHelper.RemoteObjects.States.InGameStateObjects;
+    using ImGuiNET;
+
+    /// <summary>
+    /// Rolling 3-second real-time DPS tracker based on observed monster HP+ES deltas.
+    /// </summary>
+    public sealed class CombatDpsTracker
+    {
+        private const long WindowMs = 3000;
+        private const double MaxSingleHitSanity = 100_000_000.0;
+
+        private readonly Dictionary<uint, int> lastMonsterPool = new();
+        private readonly Queue<(long Ms, double Dmg)> events = new();
+        private double windowSum;
+
+        public double CurrentDps { get; private set; }
+        public double PeakDps { get; private set; }
+        public double FightTotalDamage { get; private set; }
+
+        public void Reset()
+        {
+            this.lastMonsterPool.Clear();
+            this.events.Clear();
+            this.windowSum = 0;
+            this.CurrentDps = 0;
+            this.PeakDps = 0;
+            this.FightTotalDamage = 0;
+        }
+
+        public void RecordDamage(long nowMs, double dmg)
+        {
+            if (dmg <= 0 || dmg > MaxSingleHitSanity || !double.IsFinite(dmg))
+            {
+                return;
+            }
+
+            this.events.Enqueue((nowMs, dmg));
+            this.windowSum += dmg;
+            this.FightTotalDamage += dmg;
+            this.Prune(nowMs);
+        }
+
+        public void Tick(long nowMs) => this.Prune(nowMs);
+
+        public void ObserveMonster(uint entityId, int currentPool, bool isAlive, long nowMs)
+        {
+            if (!isAlive)
+            {
+                if (this.lastMonsterPool.TryGetValue(entityId, out var prevDeadPool) && prevDeadPool > 0)
+                {
+                    this.RecordDamage(nowMs, prevDeadPool);
+                }
+
+                this.lastMonsterPool.Remove(entityId);
+                return;
+            }
+
+            if (this.lastMonsterPool.TryGetValue(entityId, out var prevPool) && currentPool < prevPool)
+            {
+                this.RecordDamage(nowMs, prevPool - currentPool);
+            }
+
+            this.lastMonsterPool[entityId] = currentPool;
+        }
+
+        private void Prune(long nowMs)
+        {
+            var cutoff = nowMs - WindowMs;
+            while (this.events.Count > 0 && this.events.Peek().Ms < cutoff)
+            {
+                this.windowSum -= this.events.Dequeue().Dmg;
+            }
+
+            if (this.windowSum < 0) this.windowSum = 0;
+            this.CurrentDps = this.windowSum / (WindowMs / 1000.0);
+            if (this.CurrentDps > this.PeakDps)
+            {
+                this.PeakDps = this.CurrentDps;
+            }
+        }
+    }
+
+    internal sealed class CombatTacticalHud
+    {
+        private static readonly (string Keyword, string Tag, uint Color)[] RareModDefs =
+        {
+            ("ManaSiphon", "MANA SIPHON", 0xFFFF8833u),
+            ("Proximal", "PROXIMAL", 0xFFFF55FFu),
+            ("TemporalBubble", "TEMP BUBBLE", 0xFFFFFF33u),
+            ("Volatile", "VOLATILE", 0xFF3333FFu),
+            ("CannotBeDamaged", "INVULN", 0xFF3333FFu),
+            ("Invulnerab", "INVULN", 0xFF3333FFu),
+            ("Crit", "CRIT", 0xFF44AAFFu),
+            ("Penetrat", "PEN", 0xFF4466FFu),
+            ("Haste", "HASTE", 0xFF44FFFFu),
+            ("Regen", "REGEN", 0xFF66FF66u),
+            ("EnergyShield", "ES", 0xFFFFCC44u),
+        };
+
+        private readonly CombatDpsTracker dps = new();
+        private long combatTicksWithWard;
+        private long combatTicksTotal;
+        private long lastCombatSeenMs;
+        private int lastWardCurrent;
+        private int lastWardTotal;
+        private float lastGuardUptimePct;
+        private bool guardDownWarning;
+
+        private string? bossLabel;
+        private int bossHpPct;
+        private int bossPool;
+        private bool bossStunned;
+        private bool bossArmourBroken;
+        private bool bossInvuln;
+        private double bossTtkSec = -1;
+
+        internal void Reset()
+        {
+            this.dps.Reset();
+            this.combatTicksWithWard = 0;
+            this.combatTicksTotal = 0;
+            this.lastCombatSeenMs = 0;
+            this.lastGuardUptimePct = 0;
+            this.guardDownWarning = false;
+            this.bossLabel = null;
+        }
+
+        internal void UpdateAndDraw(
+            AreaInstance area,
+            WorldData world,
+            Vector2 playerGrid,
+            bool showHud,
+            bool showRareModTags)
+        {
+            var nowMs = Environment.TickCount64;
+            var hostilesNearby = 0;
+            var bestBossDist = float.MaxValue;
+            Entity? bestBoss = null;
+            var bgDraw = ImGui.GetBackgroundDrawList();
+            var font = ImGui.GetFont();
+            var fontSize = ImGui.GetFontSize();
+
+            foreach (var entity in area.AwakeEntities.Values)
+            {
+                if (!entity.IsValid ||
+                    entity.EntityType != EntityTypes.Monster ||
+                    entity.EntityState == EntityStates.MonsterFriendly ||
+                    entity.EntityState == EntityStates.PinnacleBossHidden)
+                {
+                    continue;
+                }
+
+                if (!entity.TryGetComponent<Life>(out var life))
+                {
+                    continue;
+                }
+
+                var isAlive = life.IsAlive;
+                var pool = Math.Max(0, life.Health.Current) + Math.Max(0, life.EnergyShield.Current);
+                this.dps.ObserveMonster(entity.Id, pool, isAlive, nowMs);
+
+                if (!isAlive || !entity.TryGetComponent<Render>(out var render))
+                {
+                    continue;
+                }
+
+                var dist = Vector2.Distance(playerGrid, new Vector2(render.GridPosition.X, render.GridPosition.Y));
+                if (dist <= 85f)
+                {
+                    hostilesNearby++;
+                }
+
+                if (!entity.TryGetComponent<ObjectMagicProperties>(out var omp))
+                {
+                    continue;
+                }
+
+                if (omp.Rarity == Rarity.Unique && dist < bestBossDist && dist <= 130f)
+                {
+                    bestBossDist = dist;
+                    bestBoss = entity;
+                }
+
+                if (showRareModTags && omp.Rarity >= Rarity.Rare && dist <= 105f)
+                {
+                    this.DrawRareModTags(bgDraw, font, fontSize, world, render, omp);
+                }
+            }
+
+            this.dps.Tick(nowMs);
+
+            if (hostilesNearby > 0)
+            {
+                this.lastCombatSeenMs = nowMs;
+            }
+
+            if (area.Player.TryGetComponent<Life>(out var playerLife))
+            {
+                this.lastWardCurrent = playerLife.Ward.Current;
+                this.lastWardTotal = playerLife.Ward.Total;
+                if (this.lastWardTotal > 0 && hostilesNearby > 0)
+                {
+                    this.combatTicksTotal++;
+                    if (this.lastWardCurrent > 0)
+                    {
+                        this.combatTicksWithWard++;
+                    }
+
+                    this.lastGuardUptimePct = (float)(this.combatTicksWithWard * 100.0 / Math.Max(1, this.combatTicksTotal));
+                    this.guardDownWarning = this.lastWardCurrent <= 0;
+                }
+                else
+                {
+                    this.guardDownWarning = false;
+                }
+            }
+
+            if (bestBoss != null && bestBoss.TryGetComponent<Life>(out var bLife))
+            {
+                var path = bestBoss.Path ?? string.Empty;
+                var slash = path.LastIndexOf('/');
+                this.bossLabel = slash >= 0 && slash + 1 < path.Length ? path[(slash + 1)..] : "Boss";
+                if (this.bossLabel.Length > 26) this.bossLabel = this.bossLabel[..26];
+                this.bossHpPct = Math.Clamp(bLife.Health.CurrentInPercent(), 0, 100);
+                this.bossPool = Math.Max(0, bLife.Health.Current) + Math.Max(0, bLife.EnergyShield.Current);
+                this.bossTtkSec = this.dps.CurrentDps > 10.0 ? this.bossPool / this.dps.CurrentDps : -1;
+
+                this.bossStunned = false;
+                this.bossArmourBroken = false;
+                this.bossInvuln = false;
+                if (bestBoss.TryGetComponent<Buffs>(out var bBuffs) && bBuffs.StatusEffects != null)
+                {
+                    foreach (var key in bBuffs.StatusEffects.Keys)
+                    {
+                        if (key.Contains("stun", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("freeze", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("electrocute", StringComparison.OrdinalIgnoreCase))
+                        {
+                            this.bossStunned = true;
+                        }
+
+                        if (key.Contains("armour_break", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("broken_armour", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("exposed", StringComparison.OrdinalIgnoreCase) ||
+                            key.Contains("vulnerability", StringComparison.OrdinalIgnoreCase))
+                        {
+                            this.bossArmourBroken = true;
+                        }
+                    }
+                }
+
+                if (bestBoss.TryGetComponent<Stats>(out var bStats) && bStats.StatsChangedByBuffAndActions != null)
+                {
+                    this.bossInvuln =
+                        (bStats.StatsChangedByBuffAndActions.TryGetValue(GameStats.cannot_be_damaged, out var v1) && v1 != 0) ||
+                        (bStats.StatsChangedByBuffAndActions.TryGetValue(GameStats.base_cannot_be_damaged, out var v2) && v2 != 0);
+                }
+            }
+            else
+            {
+                this.bossLabel = null;
+            }
+
+            if (!showHud)
+            {
+                return;
+            }
+
+            var inRecentCombat = (nowMs - this.lastCombatSeenMs) < 5000 || this.dps.CurrentDps > 0 || this.bossLabel != null;
+            if (!inRecentCombat)
+            {
+                return;
+            }
+
+            this.DrawHudWindow();
+        }
+
+        private void DrawRareModTags(
+            ImDrawListPtr draw,
+            ImFontPtr font,
+            float fontSize,
+            WorldData world,
+            Render render,
+            ObjectMagicProperties omp)
+        {
+            if (omp.Mods == null || omp.Mods.Count == 0)
+            {
+                return;
+            }
+
+            var matched = new List<(string Tag, uint Color)>();
+            foreach (var (name, _) in omp.Mods)
+            {
+                if (string.IsNullOrEmpty(name)) continue;
+                foreach (var def in RareModDefs)
+                {
+                    if (name.Contains(def.Keyword, StringComparison.OrdinalIgnoreCase) &&
+                        !matched.Any(m => m.Tag == def.Tag))
+                    {
+                        matched.Add((def.Tag, def.Color));
+                        if (matched.Count >= 3) break;
+                    }
+                }
+
+                if (matched.Count >= 3) break;
+            }
+
+            if (matched.Count == 0)
+            {
+                return;
+            }
+
+            var pos3 = render.WorldPosition;
+            pos3.Z -= 145f;
+            var screen = world.WorldToScreen(pos3, render.TerrainHeight);
+            if (screen == Vector2.Zero)
+            {
+                return;
+            }
+
+            var tagFontSize = Math.Max(11f, fontSize * 0.78f);
+            var totalW = 0f;
+            var scale = tagFontSize / fontSize;
+            foreach (var m in matched)
+            {
+                totalW += (ImGui.CalcTextSize(m.Tag).X * scale) + 10f;
+            }
+
+            var x = screen.X - (totalW * 0.5f);
+            var y = screen.Y - tagFontSize - 6f;
+            foreach (var m in matched)
+            {
+                var w = (ImGui.CalcTextSize(m.Tag).X * scale) + 6f;
+                draw.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + tagFontSize + 3f), 0xCC000000u, 3f);
+                draw.AddRect(new Vector2(x, y), new Vector2(x + w, y + tagFontSize + 3f), m.Color, 3f, ImDrawFlags.None, 1f);
+                draw.AddText(font, tagFontSize, new Vector2(x + 3f, y + 1f), m.Color, m.Tag);
+                x += w + 4f;
+            }
+        }
+
+        private void DrawHudWindow()
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 52f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.76f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoNav;
+            if (!ImGui.Begin("###CombatTacticalHud", flags))
+            {
+                ImGui.End();
+                return;
+            }
+
+            ImGui.TextColored(new Vector4(1f, 0.85f, 0.3f, 1f), $"DPS: {FormatNum(this.dps.CurrentDps)}");
+            ImGui.SameLine();
+            ImGui.TextDisabled($"| Peak: {FormatNum(this.dps.PeakDps)} | Total: {FormatNum(this.dps.FightTotalDamage)}");
+
+            if (this.lastWardTotal > 0)
+            {
+                var ratio = Math.Clamp((float)this.lastWardCurrent / this.lastWardTotal, 0f, 1f);
+                var barColor = this.guardDownWarning
+                    ? new Vector4(1f, 0.25f, 0.25f, 1f)
+                    : new Vector4(0.35f, 0.8f, 1f, 1f);
+                ImGui.PushStyleColor(ImGuiCol.PlotHistogram, barColor);
+                var label = this.guardDownWarning
+                    ? $"GUARD DOWN! (Uptime {this.lastGuardUptimePct:0}%)"
+                    : $"Guard {this.lastWardCurrent}/{this.lastWardTotal} (Uptime {this.lastGuardUptimePct:0}%)";
+                ImGui.ProgressBar(ratio, new Vector2(260f, 16f), label);
+                ImGui.PopStyleColor();
+            }
+
+            if (this.bossLabel != null)
+            {
+                var ttk = this.bossTtkSec >= 0 ? $"TTK {this.bossTtkSec:0.0}s" : "TTK --";
+                var stateTag = this.bossInvuln ? " [INVULN]"
+                    : this.bossStunned ? " [STUNNED]"
+                    : this.bossArmourBroken ? " [ARMOUR BROKEN]"
+                    : string.Empty;
+                var stateColor = this.bossInvuln ? new Vector4(1f, 0.3f, 0.3f, 1f)
+                    : this.bossStunned ? new Vector4(1f, 0.85f, 0.2f, 1f)
+                    : this.bossArmourBroken ? new Vector4(0.35f, 1f, 0.35f, 1f)
+                    : new Vector4(1f, 0.6f, 0.6f, 1f);
+                ImGui.PushStyleColor(ImGuiCol.PlotHistogram, stateColor);
+                ImGui.ProgressBar(this.bossHpPct / 100f, new Vector2(260f, 16f), $"{this.bossLabel} {this.bossHpPct}% • {ttk}{stateTag}");
+                ImGui.PopStyleColor();
+            }
+
+            ImGui.End();
+        }
+
+        private static string FormatNum(double v) => v switch
+        {
+            >= 1_000_000 => $"{v / 1_000_000.0:0.00}M",
+            >= 1_000 => $"{v / 1_000.0:0.0}k",
+            _ => $"{v:0}",
+        };
+    }
+}

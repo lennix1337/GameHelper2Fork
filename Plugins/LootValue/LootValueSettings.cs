@@ -51,6 +51,9 @@ namespace LootValue
         /// <summary>Show directional edge arrows for high-value drops (>= HighlightMinEx) off-screen.</summary>
         public bool ShowOffScreenLootArrows = true;
 
+        /// <summary>Allow Alt+D on a hovered stash/inventory/Ritual item to price-check directly on the PoE2 Trade API.</summary>
+        public bool EnableTradePriceCheck = true;
+
         /// <summary>Draw a price at the right edge of each open Runeshape Combinations row, and on the map.</summary>
         public bool ShowRunestoneLabels = true;
 

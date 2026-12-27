@@ -101,6 +101,8 @@ namespace KillCounter
         private readonly HashSet<uint> countedKillIds = new();
         private readonly Dictionary<uint, (string Name, Vector2 GridPos, bool LastNearPlayer)> trackedGroundItems = new();
         private readonly HashSet<uint> seenGroundItemIds = new();
+        private readonly HashSet<string> currentMapMechanics = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<MapRunRecord> historyRuns = new();
         private readonly List<uint> removedScratch = new();
 
         private CounterBucket currentMap = new();
@@ -135,6 +137,8 @@ namespace KillCounter
             }
 
             this.priceLookup = new LootPriceLookup(this.DllDirectory);
+            this.historyRuns.Clear();
+            this.historyRuns.AddRange(StrategyAnalytics.LoadHistory(this.HistoryPathname));
             this.ResetSession();
             if (isGameOpened)
             {
@@ -175,6 +179,8 @@ namespace KillCounter
             ImGui.Checkbox("Save Map History (history.jsonl)", ref this.Settings.SaveMapHistory);
             ImGui.Checkbox("Sound on High-Value Pickup", ref this.Settings.PlaySoundOnHighValuePickup);
             ImGui.DragFloat("High-Value Threshold (ex)", ref this.Settings.HighValueExThreshold, 1f, 1f, 5000f, "%.0f");
+            ImGui.DragFloat("Avg Map Cost (ex)", ref this.Settings.MapCostEx, 0.5f, 0f, 500f, "%.1f");
+            ImGui.Checkbox("Show Strategy Analytics (Div/h)", ref this.Settings.ShowStrategyAnalytics);
             ImGui.InputText("Custom WAV Path (optional)", ref this.Settings.CustomSoundPath, 512);
             if (ImGui.Button("Test Sound"))
             {
@@ -203,6 +209,10 @@ namespace KillCounter
             }
 
             this.DrawMapEndCard();
+            if (this.Settings.ShowStrategyAnalytics)
+            {
+                this.DrawAnalyticsWindow();
+            }
 
             if (!this.Settings.ShowHud)
             {
@@ -262,6 +272,12 @@ namespace KillCounter
                 if (ImGui.SmallButton("Reset Session"))
                 {
                     this.ResetSession();
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Analytics (Div/h)"))
+                {
+                    this.Settings.ShowStrategyAnalytics = !this.Settings.ShowStrategyAnalytics;
                 }
             }
 
@@ -370,6 +386,7 @@ namespace KillCounter
             this.countedKillIds.Clear();
             this.trackedGroundItems.Clear();
             this.seenGroundItemIds.Clear();
+            this.currentMapMechanics.Clear();
         }
 
         private void ScanEntities()
@@ -396,6 +413,12 @@ namespace KillCounter
                 if (!entity.IsValid)
                 {
                     continue;
+                }
+
+                var mech = StrategyAnalytics.DetectMechanicFromEntityPath(entity.Path);
+                if (mech != null)
+                {
+                    this.currentMapMechanics.Add(mech);
                 }
 
                 if (entity.EntityType == EntityTypes.Monster)
@@ -550,24 +573,119 @@ namespace KillCounter
             return true;
         }
 
+        private void DrawAnalyticsWindow()
+        {
+            var open = this.Settings.ShowStrategyAnalytics;
+            ImGui.SetNextWindowSize(new Vector2(540f, 340f), ImGuiCond.FirstUseEver);
+            if (!ImGui.Begin("Strategy Analytics (Div/h)##KillCounterAnalytics", ref open))
+            {
+                ImGui.End();
+                this.Settings.ShowStrategyAnalytics = open;
+                return;
+            }
+
+            var divInEx = 100.0;
+            if (this.priceLookup != null && this.priceLookup.TryGetPrice("Divine Orb", out var exPerDiv, out _) && exPerDiv > 0.1)
+            {
+                divInEx = exPerDiv;
+            }
+
+            var summaries = StrategyAnalytics.AggregateByStrategy(this.historyRuns, divInEx);
+            ImGui.TextDisabled($"Runs logged: {this.historyRuns.Count} | 1 div = {divInEx:0.#} ex | Map cost: {this.Settings.MapCostEx:0.#} ex");
+            ImGui.Separator();
+
+            if (summaries.Count == 0)
+            {
+                ImGui.Text("Complete maps to populate strategy analytics.");
+            }
+            else if (ImGui.BeginTable("StratTable", 5, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.SizingStretchProp))
+            {
+                ImGui.TableSetupColumn("Strategy");
+                ImGui.TableSetupColumn("Maps");
+                ImGui.TableSetupColumn("Avg Time");
+                ImGui.TableSetupColumn("Net Ex");
+                ImGui.TableSetupColumn("Net Div/h");
+                ImGui.TableHeadersRow();
+
+                foreach (var s in summaries)
+                {
+                    ImGui.TableNextRow();
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(s.Strategy);
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(s.Maps.ToString());
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{TimeSpan.FromSeconds(s.AvgDurationSec):mm\\:ss}");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{s.TotalNetEx:0.#}");
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(new Vector4(0.45f, 1f, 0.55f, 1f), $"{s.NetDivPerHour:0.00}");
+                }
+
+                ImGui.EndTable();
+            }
+
+            if (this.historyRuns.Count > 0)
+            {
+                ImGui.Separator();
+                var start = Math.Max(0, this.historyRuns.Count - 20);
+                var count = this.historyRuns.Count - start;
+                var values = new float[count];
+                for (var i = 0; i < count; i++)
+                {
+                    values[i] = (float)this.historyRuns[start + i].NetEx;
+                }
+
+                ImGui.PlotHistogram($"Last {count} maps (Net Ex)", ref values[0], count, 0, null, float.MinValue, float.MaxValue, new Vector2(ImGui.GetContentRegionAvail().X, 90f));
+            }
+
+            ImGui.End();
+            this.Settings.ShowStrategyAnalytics = open;
+        }
+
         private void AppendHistory(CounterBucket snapshot)
         {
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(this.HistoryPathname)!);
-                var line = JsonConvert.SerializeObject(new
+                var mechs = new List<string>(this.currentMapMechanics);
+                if (snapshot.Unique > 0 && !mechs.Contains("Boss"))
+                {
+                    mechs.Add("Boss");
+                }
+
+                var costEx = Math.Max(0.0, this.Settings.MapCostEx);
+                var netEx = Math.Round(snapshot.EstimatedEx - costEx, 2);
+                var record = new MapRunRecord
                 {
                     TimestampUtc = DateTime.UtcNow,
-                    snapshot.AreaName,
-                    DurationSeconds = Math.Round(snapshot.Duration.TotalSeconds, 1),
-                    snapshot.TotalKills,
+                    AreaName = snapshot.AreaName,
+                    DurationSec = Math.Round(snapshot.Duration.TotalSeconds, 1),
+                    Kills = snapshot.TotalKills,
+                    EstimatedEx = Math.Round(snapshot.EstimatedEx, 2),
+                    EstimatedDiv = Math.Round(snapshot.EstimatedDiv, 4),
+                    MapCostEx = costEx,
+                    NetEx = netEx,
+                    Mechanics = mechs.ToArray(),
+                };
+                this.historyRuns.Add(record);
+
+                var line = JsonConvert.SerializeObject(new
+                {
+                    record.TimestampUtc,
+                    record.AreaName,
+                    DurationSeconds = record.DurationSec,
+                    TotalKills = record.Kills,
                     snapshot.Normal,
                     snapshot.Magic,
                     snapshot.Rare,
                     snapshot.Unique,
                     snapshot.NotablePickups,
-                    EstimatedEx = Math.Round(snapshot.EstimatedEx, 2),
-                    EstimatedDiv = Math.Round(snapshot.EstimatedDiv, 4),
+                    record.EstimatedEx,
+                    record.EstimatedDiv,
+                    record.MapCostEx,
+                    record.NetEx,
+                    record.Mechanics,
                 });
                 File.AppendAllText(this.HistoryPathname, line + Environment.NewLine);
             }
