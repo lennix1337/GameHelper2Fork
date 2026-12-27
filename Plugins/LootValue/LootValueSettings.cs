@@ -51,6 +51,15 @@ namespace LootValue
         /// <summary>Show the Trial of Chaos / Ultimatum EV &amp; Risk Advisor while the Trialmaster panel is open.</summary>
         public bool ShowUltimatumAdvisor = true;
 
+        /// <summary>Show the Incursion 2 / Vaal Temple room &amp; bench priority advisor while open.</summary>
+        public bool ShowIncursionAdvisor = true;
+
+        /// <summary>Show the Recombinator EV advisor while the Recombinator panel is open.</summary>
+        public bool ShowRecombinatorAdvisor = true;
+
+        /// <summary>Highlight valuable Expedition Logbooks (boss / faction / juice score) on ground and in stash.</summary>
+        public bool HighlightGoodLogbooks = true;
+
         /// <summary>Show directional edge arrows for high-value drops (>= HighlightMinEx) off-screen.</summary>
         public bool ShowOffScreenLootArrows = true;
 

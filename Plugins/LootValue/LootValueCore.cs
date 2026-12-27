@@ -90,6 +90,14 @@ namespace LootValue
         private DateTime nextUltimatumScanUtc = DateTime.MinValue;
         private bool isUltimatumOpen;
         private UltimatumAdvice? cachedUltimatumAdvice;
+        private int cachedIncursionWindowIndex = -1;
+        private DateTime nextIncursionScanUtc = DateTime.MinValue;
+        private bool isIncursionOpen;
+        private IncursionTempleAdvice? cachedIncursionAdvice;
+        private int cachedRecombinatorWindowIndex = -1;
+        private DateTime nextRecombinatorScanUtc = DateTime.MinValue;
+        private bool isRecombinatorOpen;
+        private RecombinatorAdvice? cachedRecombinatorAdvice;
         private string liveAngeMarketRatio = string.Empty;
         private string liveAngeOrderRatio = string.Empty;
         private string liveAngeGoldFee = string.Empty;
@@ -298,6 +306,9 @@ namespace LootValue
 
             ImGui.Checkbox("Ritual EV Calculator (Ex/1k Tribute)", ref this.Settings.ShowRitualEvCalculator);
             ImGui.Checkbox("Trial of Chaos / Ultimatum EV & Risk Advisor", ref this.Settings.ShowUltimatumAdvisor);
+            ImGui.Checkbox("Incursion 2 / Vaal Temple Optimizer", ref this.Settings.ShowIncursionAdvisor);
+            ImGui.Checkbox("Recombinator EV Calculator", ref this.Settings.ShowRecombinatorAdvisor);
+            ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
@@ -571,6 +582,24 @@ namespace LootValue
                 }
             }
 
+            if (this.Settings.ShowIncursionAdvisor)
+            {
+                this.ScanIncursionPanel();
+                if (this.isIncursionOpen && this.cachedIncursionAdvice != null)
+                {
+                    this.DrawIncursionAdvisorOverlay(this.cachedIncursionAdvice);
+                }
+            }
+
+            if (this.Settings.ShowRecombinatorAdvisor)
+            {
+                this.ScanRecombinatorPanel();
+                if (this.isRecombinatorOpen && this.cachedRecombinatorAdvice != null)
+                {
+                    this.DrawRecombinatorAdvisorOverlay(this.cachedRecombinatorAdvice);
+                }
+            }
+
             if (this.lastFillToastMs > 0 && Environment.TickCount64 - this.lastFillToastMs < 6000)
             {
                 this.DrawAngeFillToast();
@@ -625,6 +654,12 @@ namespace LootValue
                     highlight = true;
                     color = 0xFF00D7FFu;
                     label = tabletTag;
+                }
+                else if (this.Settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
+                {
+                    highlight = true;
+                    color = logEval.BadgeColor;
+                    label = logEval.Badge;
                 }
                 else if (this.Settings.HighlightValuableBases && BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag && baseTag != null)
                 {
@@ -915,6 +950,10 @@ namespace LootValue
                     if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
                     {
                         this.groundSpecialTags[trimmedBaseName] = (tabletTag, 0xFF00D7FFu);
+                    }
+                    else if (this.Settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
+                    {
+                        this.groundSpecialTags[trimmedBaseName] = (logEval.Badge, logEval.BadgeColor);
                     }
                     else if (this.Settings.HighlightValuableBases &&
                              BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag &&
@@ -1309,6 +1348,166 @@ namespace LootValue
             ImGui.PopStyleColor();
             ImGui.TextUnformatted($"Melhor opção [{advice.BestRisk}]: {advice.BestModName}");
             ImGui.TextDisabled(advice.Reason);
+            ImGui.End();
+        }
+
+        private IntPtr ResolveNamedGameUiWindow(ref int cachedIndex, params string[] titleKeywords)
+        {
+            var gameUiAddr = Core.States.InGameStateObject.GameUi.Address;
+            if (!this.TryGetChildren(gameUiAddr, requireVisible: true, out var topKids))
+            {
+                return IntPtr.Zero;
+            }
+
+            if (cachedIndex >= 0 && cachedIndex < topKids.Length &&
+                this.ContainsAnyTitle(topKids[cachedIndex], titleKeywords))
+            {
+                return topKids[cachedIndex];
+            }
+
+            for (var i = 0; i < topKids.Length; i++)
+            {
+                if (this.ContainsAnyTitle(topKids[i], titleKeywords))
+                {
+                    cachedIndex = i;
+                    return topKids[i];
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private bool ContainsAnyTitle(IntPtr element, string[] keywords)
+        {
+            var txt = this.ReadUiElementText(element);
+            if (!string.IsNullOrEmpty(txt))
+            {
+                foreach (var kw in keywords)
+                {
+                    if (txt.Contains(kw, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+
+            if (!this.TryGetChildren(element, requireVisible: true, out var kids)) return false;
+            var lim = Math.Min(kids.Length, 4);
+            for (var i = 0; i < lim; i++)
+            {
+                var kt = this.ReadUiElementText(kids[i]);
+                if (string.IsNullOrEmpty(kt)) continue;
+                foreach (var kw in keywords)
+                {
+                    if (kt.Contains(kw, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void ScanIncursionPanel()
+        {
+            var now = DateTime.UtcNow;
+            if (now < this.nextIncursionScanUtc) return;
+            this.nextIncursionScanUtc = now.AddMilliseconds(250);
+
+            var winAddr = this.ResolveNamedGameUiWindow(ref this.cachedIncursionWindowIndex, "Incursion", "Vaal Temple", "Atzoatl");
+            if (winAddr == IntPtr.Zero)
+            {
+                this.isIncursionOpen = false;
+                this.cachedIncursionAdvice = null;
+                return;
+            }
+
+            this.isIncursionOpen = true;
+            var texts = new List<string>();
+            this.CollectUltimatumModTexts(winAddr, 0, texts);
+            this.cachedIncursionAdvice = IncursionTempleAdvisor.Evaluate(texts);
+        }
+
+        private void DrawIncursionAdvisorOverlay(IncursionTempleAdvice advice)
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 128f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.90f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoNav;
+            if (!ImGui.Begin("###IncursionAdvisor", flags))
+            {
+                ImGui.End();
+                return;
+            }
+
+            var col = advice.HasUnpoweredHighValue
+                ? new Vector4(1f, 0.35f, 0.35f, 1f)
+                : advice.TopTier == "S"
+                    ? new Vector4(0.35f, 1f, 0.45f, 1f)
+                    : new Vector4(1f, 0.85f, 0.35f, 1f);
+            ImGui.PushStyleColor(ImGuiCol.Text, col);
+            ImGui.TextUnformatted($"Incursion 2 [{advice.TopTier}]: {advice.TopPriorityRoom}");
+            ImGui.PopStyleColor();
+            ImGui.TextUnformatted(advice.Summary);
+            ImGui.End();
+        }
+
+        private void ScanRecombinatorPanel()
+        {
+            var now = DateTime.UtcNow;
+            if (now < this.nextRecombinatorScanUtc) return;
+            this.nextRecombinatorScanUtc = now.AddMilliseconds(250);
+
+            var winAddr = this.ResolveNamedGameUiWindow(ref this.cachedRecombinatorWindowIndex, "Recombinat");
+            if (winAddr == IntPtr.Zero)
+            {
+                this.isRecombinatorOpen = false;
+                this.cachedRecombinatorAdvice = null;
+                return;
+            }
+
+            this.isRecombinatorOpen = true;
+            var items = new List<Item>();
+            if (PluginUiElementReflection.TryGetAbsoluteRect(winAddr, out var wPos, out var wSize))
+            {
+                var slots = this.ScanItemSlots(winAddr, wPos, wSize, out _);
+                foreach (var s in slots)
+                {
+                    if (s.ItemAddress != IntPtr.Zero)
+                    {
+                        var it = ReadFreshItem(s.ItemAddress);
+                        if (it != null) items.Add(it);
+                    }
+                }
+            }
+
+            var texts = new List<string>();
+            this.CollectUltimatumModTexts(winAddr, 0, texts);
+            this.cachedRecombinatorAdvice = RecombinatorAdvisor.Evaluate(items, texts);
+        }
+
+        private void DrawRecombinatorAdvisorOverlay(RecombinatorAdvice advice)
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 128f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.90f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoNav;
+            if (!ImGui.Begin("###RecombinatorAdvisor", flags))
+            {
+                ImGui.End();
+                return;
+            }
+
+            var col = advice.RecommendRecombine
+                ? new Vector4(0.35f, 1f, 0.45f, 1f)
+                : advice.Verdict == "ARRISCADO"
+                    ? new Vector4(1f, 0.85f, 0.3f, 1f)
+                    : new Vector4(1f, 0.4f, 0.35f, 1f);
+            ImGui.PushStyleColor(ImGuiCol.Text, col);
+            ImGui.TextUnformatted($"Recombinator: {advice.Verdict}");
+            ImGui.PopStyleColor();
+            ImGui.TextUnformatted(advice.Detail);
             ImGui.End();
         }
 
@@ -1876,6 +2075,12 @@ namespace LootValue
                     badgeText = tabletTag;
                     badgeColor = 0xFF00D7FFu;
                     borderColor = 0xCC00D7FFu;
+                }
+                else if (this.Settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
+                {
+                    badgeText = logEval.Badge;
+                    badgeColor = logEval.BadgeColor;
+                    borderColor = logEval.BorderColor;
                 }
                 else if (this.Settings.EnableRareXRay &&
                          RareItemEvaluator.Evaluate(item, this.Settings.RareXRayMinScore) is RareEvaluation rareEval)
