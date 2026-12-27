@@ -85,6 +85,7 @@ namespace LootValue
         private static readonly string[] NinjaStashTypes =
         {
             "UniqueArmours", "UniqueAccessories", "UniqueCharms", "UniqueWeapons",
+            "UniqueFlasks", "UniqueJewels",
         };
 
         private static readonly HashSet<string> GenericLookupNames = new(StringComparer.OrdinalIgnoreCase)

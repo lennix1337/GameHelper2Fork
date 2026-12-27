@@ -38,6 +38,7 @@ namespace AutoHotKeyTrigger
         private readonly Dictionary<uint, string> lastInvulnReport = new();
         private ActiveCoroutine? onAreaChange;
         private string debugMessage = string.Empty;
+        private string lastAutoSwitchedChar = string.Empty;
         private string newProfileName = string.Empty;
         private bool stopShowingAutoQuitWarning = false;
 
@@ -67,6 +68,7 @@ namespace AutoHotKeyTrigger
                 ImGui.Checkbox(this.PluginText.Label("settings.debug_mode", "Debug Mode", "AhkDebugMode"), ref this.Settings.DebugMode);
                 ImGui.SameLine();
                 ImGui.Checkbox(this.PluginText.Label("settings.run_in_hideout", "Trigger rules or execute Autoquit in Hideout", "AhkRunInHideout"), ref this.Settings.ShouldRunInHideout);
+                ImGui.Checkbox("Auto-switch profile by character name", ref this.Settings.AutoSwitchProfileByCharName);
                 ImGuiHelper.ToolTip(this.PluginText.T("settings.debug_mode.tooltip", "The debug mode may prove to be a helpful tool in troubleshooting Auto HotKey Trigger profile rules that are not preforming as expected. " +
                                     "It can also be used to verify if AutoHotKeyTrigger is spamming the profile rule action or not based on the included conditions of a given profile rule. " +
                                     "It is highly suggested to create and test all new profiles/rules with the debug mode turned on to insure that all rules are preforming as expected."));
@@ -202,6 +204,15 @@ namespace AutoHotKeyTrigger
             }
 
             this.AutoQuitWarningUi();
+            if (Core.States.GameCurrentState != GameStateTypes.InGameState)
+            {
+                this.lastAutoSwitchedChar = string.Empty;
+            }
+            else if (this.Settings.AutoSwitchProfileByCharName)
+            {
+                this.TryAutoSwitchProfileByCharName();
+            }
+
             if (!this.ShouldExecutePlugin())
             {
                 return;
@@ -370,6 +381,31 @@ namespace AutoHotKeyTrigger
                 {
                     markers.Add($"{prefix}:{name}={kv.Value}");
                 }
+            }
+        }
+
+        private void TryAutoSwitchProfileByCharName()
+        {
+            if (!Core.States.InGameStateObject.CurrentAreaInstance.Player.TryGetComponent<Player>(out var playerComp))
+            {
+                return;
+            }
+
+            var charName = playerComp.Name;
+            if (string.IsNullOrWhiteSpace(charName) ||
+                string.Equals(charName, this.lastAutoSwitchedChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            this.lastAutoSwitchedChar = charName;
+            var matchedKey = this.Settings.Profiles.Keys.FirstOrDefault(
+                key => string.Equals(key, charName, StringComparison.OrdinalIgnoreCase));
+            if (matchedKey != null && !string.Equals(this.Settings.CurrentProfile, matchedKey, StringComparison.Ordinal))
+            {
+                this.Settings.CurrentProfile = matchedKey;
+                this.DebugLog($"Auto-switched profile to '{matchedKey}' for character '{charName}'.");
+                this.SaveSettings();
             }
         }
 

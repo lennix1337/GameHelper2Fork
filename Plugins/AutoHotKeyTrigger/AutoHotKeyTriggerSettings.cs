@@ -40,6 +40,7 @@ namespace AutoHotKeyTrigger
             this.CurrentProfile = string.Empty;
             this.DebugMode = false;
             this.ShouldRunInHideout = false;
+            this.AutoSwitchProfileByCharName = true;
             this.DumpStatusEffectOnMe = VK.F10;
             this.ScanUniqueInvulnMarkers = false;
         }
@@ -83,6 +84,11 @@ namespace AutoHotKeyTrigger
         ///     Gets a value indicating weather this plugin should work in hideout or not.
         /// </summary>
         public bool ShouldRunInHideout;
+
+        /// <summary>
+        ///     Gets a value indicating whether to automatically switch to a profile whose name matches the logged-in character.
+        /// </summary>
+        public bool AutoSwitchProfileByCharName;
 
         /// <summary>
         ///     Gets a value indicating weather user wants to dump the player

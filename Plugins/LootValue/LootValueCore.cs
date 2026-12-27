@@ -70,6 +70,7 @@ namespace LootValue
         private MethodInfo? readStdWStringMethod;
         private MethodInfo? readIntPtrMethod;
         private readonly HashSet<string> groundTagNames = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (string Tag, uint Color)> groundSpecialTags = new(StringComparer.OrdinalIgnoreCase);
         private SlotScanReport leftSlotReport = new(IntPtr.Zero);
         private SlotScanReport rightSlotReport = new(IntPtr.Zero);
         private SlotScanReport ritualSlotReport = new(IntPtr.Zero);
@@ -182,6 +183,7 @@ namespace LootValue
             this.readStdWStringMethod = null;
             this.readIntPtrMethod = null;
             this.groundTagNames.Clear();
+            this.groundSpecialTags.Clear();
             this.cachedLeftSlots.Clear();
             this.cachedRightSlots.Clear();
             this.cachedRitualSlots.Clear();
@@ -216,6 +218,16 @@ namespace LootValue
             ImGui.Checkbox(this.PluginText.Label("settings.show_inventory_overlay", "Show value over inventory items", "LootValueShowInventoryOverlay"), ref this.Settings.ShowInventoryOverlay);
             ImGui.Checkbox(this.PluginText.Label("settings.show_ritual_overlay", "Show value over Ritual rewards", "LootValueShowRitualOverlay"), ref this.Settings.ShowRitualOverlay);
             ImGui.Checkbox(this.PluginText.Label("settings.show_currency_exchange_overlay", "Show owned-stack values in Currency Exchange", "LootValueShowCurrencyExchangeOverlay"), ref this.Settings.ShowCurrencyExchangeOverlay);
+            ImGui.Checkbox(this.PluginText.Label("settings.show_panel_totals", "Show stash/inventory total value", "LootValueShowPanelTotals"), ref this.Settings.ShowPanelTotals);
+            ImGui.Checkbox(this.PluginText.Label("settings.highlight_good_tablets", "Highlight good Tablets (Quant/Rarity/Rares/Uses)", "LootValueHighlightGoodTablets"), ref this.Settings.HighlightGoodTablets);
+            ImGui.Checkbox(this.PluginText.Label("settings.show_waystone_mod_warnings", "Warn on dangerous Waystone mods", "LootValueShowWaystoneModWarnings"), ref this.Settings.ShowWaystoneModWarnings);
+            if (this.Settings.ShowWaystoneModWarnings)
+            {
+                ImGui.InputText(
+                    this.PluginText.Label("settings.dangerous_map_mod_patterns", "Waystone mod patterns (CSV)", "LootValueDangerousMapModPatterns"),
+                    ref this.Settings.DangerousMapModPatterns,
+                    256);
+            }
             ImGui.Separator();
             ImGui.Text(this.PluginText.T("section.runestones", "Runestones"));
             ImGui.Checkbox(this.PluginText.Label("settings.show_runestone_labels", "Show price on each Runeshape line", "LootValueShowRunestoneLabels"), ref this.Settings.ShowRunestoneLabels);
@@ -443,11 +455,26 @@ namespace LootValue
                 var item = ReadFreshItem(worldItem.ItemEntityAddress);
                 if (item == null) continue;
 
-                if (!this.TryPriceItem(item, out var valueEx, out var label)) continue;
-                if (valueEx < this.Settings.MinValueEx) continue;
+                string label;
+                uint color;
+                bool highlight;
+                if (this.TryPriceItem(item, out var valueEx, out var priceLabel) && valueEx >= this.Settings.MinValueEx)
+                {
+                    highlight = valueEx >= this.Settings.HighlightMinEx;
+                    color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
+                    label = priceLabel;
+                }
+                else if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
+                {
+                    highlight = true;
+                    color = 0xFF00D7FFu;
+                    label = tabletTag;
+                }
+                else
+                {
+                    continue;
+                }
 
-                var highlight = valueEx >= this.Settings.HighlightMinEx;
-                var color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
                 this.cachedLabels.Add(new LootLabel(entity.Id, render, label, color, highlight));
             }
 
@@ -615,17 +642,29 @@ namespace LootValue
             if (!this.groundTagNames.Contains(name)) return false;
 
             var price = PoeNinjaPriceFetcher.GetPrice(name);
-            if (price == null) return false;
+            if (price != null)
+            {
+                var priced = new PoeNinjaPrice { PriceChaos = price.PriceChaos * Math.Max(1, count) };
+                var (exVal, _) = PoeNinjaPriceFetcher.GetDisplayPrice(priced, 1);
+                if (exVal >= this.Settings.MinValueEx)
+                {
+                    var (disp, cur) = PoeNinjaPriceFetcher.GetDisplayPrice(priced, this.Settings.DisplayCurrency);
+                    chipText = FormatValue(disp, cur);
+                    highlight = exVal >= this.Settings.HighlightMinEx;
+                    color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
+                    return true;
+                }
+            }
 
-            var priced = new PoeNinjaPrice { PriceChaos = price.PriceChaos * Math.Max(1, count) };
-            var (exVal, _) = PoeNinjaPriceFetcher.GetDisplayPrice(priced, 1);
-            if (exVal < this.Settings.MinValueEx) return false;
+            if (this.groundSpecialTags.TryGetValue(name, out var special))
+            {
+                chipText = special.Tag;
+                color = special.Color;
+                highlight = true;
+                return true;
+            }
 
-            var (disp, cur) = PoeNinjaPriceFetcher.GetDisplayPrice(priced, this.Settings.DisplayCurrency);
-            chipText = FormatValue(disp, cur);
-            highlight = exVal >= this.Settings.HighlightMinEx;
-            color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
-            return true;
+            return false;
         }
 
         private void DrawTagChips()
@@ -684,6 +723,7 @@ namespace LootValue
         private void RefreshGroundTagNames()
         {
             this.groundTagNames.Clear();
+            this.groundSpecialTags.Clear();
             var area = Core.States.InGameStateObject.CurrentAreaInstance;
             foreach (var entity in area.AwakeEntities.Values)
             {
@@ -693,7 +733,12 @@ namespace LootValue
 
                 if (item.TryGetComponent<Base>(out var baseComp) && !string.IsNullOrWhiteSpace(baseComp.BaseItemName))
                 {
-                    this.groundTagNames.Add(baseComp.BaseItemName.Trim());
+                    var trimmedBaseName = baseComp.BaseItemName.Trim();
+                    this.groundTagNames.Add(trimmedBaseName);
+                    if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
+                    {
+                        this.groundSpecialTags[trimmedBaseName] = (tabletTag, 0xFF00D7FFu);
+                    }
                 }
 
                 if (!item.TryGetComponent<Mods>(out var mods) || mods.Rarity != Rarity.Unique ||
@@ -930,6 +975,16 @@ namespace LootValue
             this.DrawItemSlots(this.cachedLeftSlots, this.Settings.ShowStashOverlay, hidePrices, leftScroll);
             this.DrawItemSlots(this.cachedRightSlots, this.Settings.ShowInventoryOverlay, hidePrices, rightScroll);
             this.DrawItemSlots(this.cachedRitualSlots, this.Settings.ShowRitualOverlay, hidePrices, ritualScroll);
+            if (leftAddress != IntPtr.Zero && this.Settings.ShowStashOverlay)
+            {
+                this.DrawPanelTotal(this.cachedLeftSlots, gameUi.LeftPanel.Position, gameUi.LeftPanel.Size, "Stash");
+            }
+
+            if (rightAddress != IntPtr.Zero && this.Settings.ShowInventoryOverlay)
+            {
+                this.DrawPanelTotal(this.cachedRightSlots, gameUi.RightPanel.Position, gameUi.RightPanel.Size, "Inv");
+            }
+
             if (this.Settings.ShowSlotDebugInfo)
             {
                 this.DrawSlotDiagnosticsWindow();
@@ -1066,11 +1121,44 @@ namespace LootValue
                 }
 
                 report.ValidItems++;
-                if (!this.TryPriceItem(item, out var valueEx, out var valueText, includeUniqueName: false) ||
-                    valueEx < this.Settings.MinValueEx) continue;
-                report.PricedCandidates++;
+                var hasPrice = this.TryPriceItem(item, out var valueEx, out var valueText, includeUniqueName: false) &&
+                               valueEx >= this.Settings.MinValueEx;
+                if (hasPrice)
+                {
+                    report.PricedCandidates++;
+                }
+                else
+                {
+                    valueEx = 0;
+                    valueText = string.Empty;
+                }
 
-                slots.Add(new SlotInfo(itemAddress, position, size, valueText, selectedScroll));
+                var waystoneWarn = this.Settings.ShowWaystoneModWarnings
+                    ? ItemModHelper.GetDangerousWaystoneTag(item, this.Settings.DangerousMapModPatterns)
+                    : null;
+                var tabletTag = this.Settings.HighlightGoodTablets
+                    ? ItemModHelper.GetTabletHighlightTag(item)
+                    : null;
+
+                string? badgeText = null;
+                uint badgeColor = 0;
+                uint borderColor = 0;
+                if (waystoneWarn != null)
+                {
+                    badgeText = waystoneWarn;
+                    badgeColor = 0xFF4444FFu;
+                    borderColor = 0xCC3333FFu;
+                }
+                else if (tabletTag != null)
+                {
+                    badgeText = tabletTag;
+                    badgeColor = 0xFF00D7FFu;
+                    borderColor = 0xCC00D7FFu;
+                }
+
+                if (valueText.Length == 0 && badgeText == null) continue;
+
+                slots.Add(new SlotInfo(itemAddress, position, size, valueText, selectedScroll, valueEx, badgeText, badgeColor, borderColor));
             }
 
             report.VisibleSlots = slots.Count;
@@ -1266,7 +1354,27 @@ namespace LootValue
                     foreground.AddText(font, fontSize, position, 0xFFFFFFFFu, $"E: {slot.ItemAddress.ToInt64():X}");
                 }
 
-                if (!drawPrices || hidePrices) continue;
+                if (slot.BorderColor != 0 && !hidePrices)
+                {
+                    foreground.AddRect(position + new Vector2(1f, 1f), position + slot.Size - new Vector2(1f, 1f), slot.BorderColor, 2f, ImDrawFlags.None, 2f);
+                }
+
+                if (!string.IsNullOrEmpty(slot.BadgeText) && !hidePrices)
+                {
+                    var badgeScale = Math.Max(0.65f, this.Settings.SlotFontScale * 0.8f);
+                    var badgeFontSize = ImGui.GetFontSize() * badgeScale;
+                    var badgeWidth = ImGui.CalcTextSize(slot.BadgeText).X * badgeScale;
+                    var badgePos = position + new Vector2(3f, 2f);
+                    foreground.AddRectFilled(
+                        badgePos - new Vector2(2f, 1f),
+                        badgePos + new Vector2(badgeWidth + 2f, badgeFontSize + 1f),
+                        0xC8000000u,
+                        2f);
+                    foreground.AddText(font, badgeFontSize, badgePos + new Vector2(1f, 1f), 0xCC000000u, slot.BadgeText);
+                    foreground.AddText(font, badgeFontSize, badgePos, slot.BadgeColor, slot.BadgeText);
+                }
+
+                if (!drawPrices || hidePrices || string.IsNullOrEmpty(slot.ValueText)) continue;
                 var textWidth = ImGui.CalcTextSize(slot.ValueText).X * this.Settings.SlotFontScale;
                 var drawPosition = new Vector2(
                     position.X + this.Settings.SlotOffsetX,
@@ -1279,6 +1387,28 @@ namespace LootValue
                 foreground.AddText(font, fontSize, drawPosition + new Vector2(1f, 1f), 0xCC000000u, slot.ValueText);
                 foreground.AddText(font, fontSize, drawPosition, color, slot.ValueText);
             }
+        }
+
+        private void DrawPanelTotal(IReadOnlyList<SlotInfo> slots, Vector2 panelPos, Vector2 panelSize, string prefix)
+        {
+            if (!this.Settings.ShowPanelTotals || slots.Count == 0 || panelSize.X <= 0f) return;
+
+            var totalEx = 0.0;
+            foreach (var slot in slots)
+            {
+                if (slot.ValueEx > 0) totalEx += slot.ValueEx;
+            }
+
+            if (totalEx <= 0) return;
+
+            var div = totalEx / Math.Max(1.0, PoeNinjaPriceFetcher.DivineToExaltedRate);
+            var text = $"{prefix}: {totalEx:0.#} ex ({div:0.00} div)";
+            var highlight = div >= 1.0;
+            var color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
+            var fg = ImGui.GetBackgroundDrawList();
+            var font = ImGui.GetFont();
+            var baseSize = ImGui.GetFontSize();
+            this.DrawValueLabel(fg, font, baseSize, new Vector2(panelPos.X + 12f, panelPos.Y + 6f), text, color, highlight);
         }
 
         /// <summary>
@@ -1632,13 +1762,21 @@ namespace LootValue
                 Vector2 position,
                 Vector2 size,
                 string valueText,
-                ScrollBinding scroll)
+                ScrollBinding scroll,
+                double valueEx,
+                string? badgeText,
+                uint badgeColor,
+                uint borderColor)
             {
                 this.ItemAddress = itemAddress;
                 this.Position = position;
                 this.Size = size;
                 this.ValueText = valueText;
                 this.Scroll = scroll;
+                this.ValueEx = valueEx;
+                this.BadgeText = badgeText;
+                this.BadgeColor = badgeColor;
+                this.BorderColor = borderColor;
             }
 
             public IntPtr ItemAddress { get; }
@@ -1650,6 +1788,14 @@ namespace LootValue
             public string ValueText { get; }
 
             public ScrollBinding Scroll { get; }
+
+            public double ValueEx { get; }
+
+            public string? BadgeText { get; }
+
+            public uint BadgeColor { get; }
+
+            public uint BorderColor { get; }
         }
 
         private readonly struct ExchangePriceLabel

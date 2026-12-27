@@ -27,6 +27,18 @@ namespace LootValue
         /// <summary>Draw owned-stack values in the Currency Exchange item list.</summary>
         public bool ShowCurrencyExchangeOverlay = true;
 
+        /// <summary>Draw a total value banner (Ex + Div) for open stash and inventory panels.</summary>
+        public bool ShowPanelTotals = true;
+
+        /// <summary>Highlight Magic/Rare Tablets with high-value mods (Quant/Rarity/Rares/Pack/Uses/XP).</summary>
+        public bool HighlightGoodTablets = true;
+
+        /// <summary>Warn with a red border and badge on Waystones matching dangerous mod patterns.</summary>
+        public bool ShowWaystoneModWarnings = true;
+
+        /// <summary>Comma-separated substring patterns matched against Waystone explicit mod names.</summary>
+        public string DangerousMapModPatterns = "NoLeech,CannotLeech,LessRecovery,ReducedRecovery,CannotRegen,Penetration,TemporalChains,MaxResist,Reflect,ElementalWeakness";
+
         /// <summary>Draw a price at the right edge of each open Runeshape Combinations row, and on the map.</summary>
         public bool ShowRunestoneLabels = true;
 
