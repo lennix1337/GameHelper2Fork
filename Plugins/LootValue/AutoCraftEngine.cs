@@ -43,6 +43,9 @@ namespace LootValue
         public int ItemX { get; private set; }
         public int ItemY { get; private set; }
         public IntPtr ItemAddress { get; private set; }
+        public IntPtr PanelAddress { get; private set; }
+        public float ClientX { get; private set; }
+        public float ClientY { get; private set; }
 
         public int MinTargetMatches = 1;
         public int AutoStopRareScore = 78;
@@ -119,11 +122,14 @@ namespace LootValue
             }
         }
 
-        public void LockItem(IntPtr itemAddress, int screenX, int screenY)
+        public void LockItem(IntPtr itemAddress, IntPtr panelAddress, int screenX, int screenY, float clientX, float clientY)
         {
             this.ItemAddress = itemAddress;
+            this.PanelAddress = panelAddress;
             this.ItemX = screenX;
             this.ItemY = screenY;
+            this.ClientX = clientX;
+            this.ClientY = clientY;
             this.HasItemPos = itemAddress != IntPtr.Zero && screenX > 0 && screenY > 0;
         }
 
@@ -138,7 +144,11 @@ namespace LootValue
             }
         }
 
-        public void Start(string targetPatternsCsv)
+        public void Start(
+            string targetPatternsCsv,
+            IReadOnlyDictionary<string, (int X, int Y)>? autoDetectedOrbs = null,
+            Func<IntPtr, float, float, IntPtr>? resolveLiveItemAddress = null,
+            Action<IntPtr>? onItemAddressUpdated = null)
         {
             if (this.running) return;
             if (Core.GHSettings.ReadOnlyMode)
@@ -159,29 +169,42 @@ namespace LootValue
                 return;
             }
 
-            if (this.UseRecipeStateMachine && this.orbSlots.Count == 0)
+            var orbSnapshot = new Dictionary<string, (int X, int Y)>(StringComparer.OrdinalIgnoreCase);
+            if (autoDetectedOrbs != null)
             {
-                this.status = "BLOQUEADO: calibre ao menos 1 orb da Recipe State Machine.";
+                foreach (var (k, v) in autoDetectedOrbs) orbSnapshot[k] = v;
+            }
+
+            foreach (var (k, v) in this.orbSlots) orbSnapshot[k] = v;
+
+            if (this.UseRecipeStateMachine && orbSnapshot.Count == 0)
+            {
+                this.status = "BLOQUEADO: nenhum orb visível na aba/inv ou calibrado.";
                 return;
             }
+
+            // Hand foreground focus back to PoE2 from the UI thread immediately.
+            Core.Process.FocusGameWindow();
 
             this.running = true;
             this.jackpotHit = false;
             this.rollsDone = 0;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
-            var itemAddr = this.ItemAddress;
+            var initialItemAddr = this.ItemAddress;
+            var panelAddr = this.PanelAddress;
+            var clientX = this.ClientX;
+            var clientY = this.ClientY;
             var ix = this.ItemX;
             var iy = this.ItemY;
             var ox = this.OrbX;
             var oy = this.OrbY;
             var maxRolls = Math.Clamp(this.MaxRollsBudget, 1, 1000);
-            var delayMs = Math.Clamp(this.DelayMs, 110, 600);
+            var delayMs = Math.Clamp(this.DelayMs, 40, 600);
             var minTargets = Math.Clamp(this.MinTargetMatches, 1, 6);
             var minScore = Math.Clamp(this.AutoStopRareScore, 40, 120);
             var exaltMinScore = Math.Clamp(this.ExaltMinScore, 20, 100);
             var useRecipe = this.UseRecipeStateMachine;
-            var orbSnapshot = new Dictionary<string, (int X, int Y)>(this.orbSlots, StringComparer.OrdinalIgnoreCase);
             var shiftSpam = this.UseShiftSpam && !useRecipe;
             var patterns = (targetPatternsCsv ?? string.Empty)
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
@@ -193,6 +216,7 @@ namespace LootValue
             _ = Task.Run(() =>
             {
                 var shiftHeld = false;
+                var currentAddr = initialItemAddr;
                 try
                 {
                     if (!LootValueInput.EnsureGameFocused())
@@ -203,16 +227,16 @@ namespace LootValue
 
                     if (shiftSpam)
                     {
-                        if (!LootValueInput.RightClickAt(ox, oy))
+                        if (!LootValueInput.RightClickAt(ox, oy, jitterPx: 2, fast: true))
                         {
                             this.status = "Abortado: janela sem foco.";
                             return;
                         }
 
-                        Thread.Sleep(Random.Shared.Next(55, 85));
+                        Thread.Sleep(LootValueInput.NextGaussianMs(28, 6, 18, 42));
                         LootValueInput.SetShiftHeld(true);
                         shiftHeld = true;
-                        Thread.Sleep(Random.Shared.Next(30, 50));
+                        Thread.Sleep(LootValueInput.NextGaussianMs(18, 4, 12, 28));
                     }
 
                     for (var i = 1; i <= maxRolls; i++)
@@ -223,10 +247,29 @@ namespace LootValue
                             return;
                         }
 
-                        var beforeItem = ItemModHelper.ReadFreshItem(itemAddr);
+                        var beforeItem = ItemModHelper.ReadFreshItem(currentAddr);
+                        if (beforeItem == null && resolveLiveItemAddress != null && panelAddr != IntPtr.Zero)
+                        {
+                            var refreshed = resolveLiveItemAddress(panelAddr, clientX, clientY);
+                            if (refreshed != IntPtr.Zero)
+                            {
+                                currentAddr = refreshed;
+                                this.ItemAddress = refreshed;
+                                onItemAddressUpdated?.Invoke(refreshed);
+                                beforeItem = ItemModHelper.ReadFreshItem(currentAddr);
+                            }
+                        }
+
                         if (beforeItem == null)
                         {
                             this.status = "Abortado: item não encontrado na memória.";
+                            return;
+                        }
+
+                        if ((beforeItem.TryGetComponent<Base>(out var bb) && bb.IsCorrupted) ||
+                            (beforeItem.TryGetComponent<Mods>(out var bmCheck) && bmCheck.IsMirrored))
+                        {
+                            this.status = "PARADO: item está Corrupted/Mirrored.";
                             return;
                         }
 
@@ -248,23 +291,26 @@ namespace LootValue
                                 var pick = PickRecipeOrb(beforeItem, orbSnapshot, exaltMinScore);
                                 if (!pick.HasValue)
                                 {
-                                    this.status = $"RECIPE SM: orb necessário não calibrado ({(beforeItem.TryGetComponent<Mods>(out var bm) ? bm.Rarity : Rarity.Normal)}).";
+                                    this.status = $"RECIPE SM: orb necessário não encontrado ({(beforeItem.TryGetComponent<Mods>(out var bm) ? bm.Rarity : Rarity.Normal)}).";
                                     return;
                                 }
 
                                 (chosenOrbLabel, clickX, clickY) = pick.Value;
                             }
 
-                            if (!LootValueInput.RightClickAt(clickX, clickY))
+                            if (!LootValueInput.RightClickAt(clickX, clickY, jitterPx: 2, fast: true))
                             {
                                 this.status = "Abortado: janela sem foco.";
                                 return;
                             }
 
-                            Thread.Sleep(Random.Shared.Next(45, 75));
+                            Thread.Sleep(LootValueInput.NextGaussianMs(24, 6, 16, 40));
                         }
 
-                        if (!LootValueInput.LeftClickAt(ix, iy, jitterPx: 2, holdShift: false))
+                        var clicked = shiftSpam && i > 1
+                            ? LootValueInput.LeftClickInPlace(ix, iy, jitterPx: 2)
+                            : LootValueInput.LeftClickAt(ix, iy, jitterPx: 2, holdShift: false, fast: true);
+                        if (!clicked)
                         {
                             this.status = "Abortado: janela sem foco.";
                             return;
@@ -272,10 +318,10 @@ namespace LootValue
 
                         this.rollsDone = i;
 
-                        // Poll memory at ~66Hz until the mods actually update so we NEVER double-roll over a jackpot.
+                        // Poll memory at ~66Hz (detects both in-place mod change and PoE2 entity pointer swap).
                         var changed = false;
                         Item? afterItem = null;
-                        for (var poll = 0; poll < 30; poll++)
+                        for (var poll = 0; poll < 45; poll++)
                         {
                             if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape))
                             {
@@ -284,7 +330,24 @@ namespace LootValue
                             }
 
                             Thread.Sleep(15);
-                            afterItem = ItemModHelper.ReadFreshItem(itemAddr);
+                            if (resolveLiveItemAddress != null && panelAddr != IntPtr.Zero)
+                            {
+                                var liveAddr = resolveLiveItemAddress(panelAddr, clientX, clientY);
+                                if (liveAddr != IntPtr.Zero && liveAddr != currentAddr)
+                                {
+                                    afterItem = ItemModHelper.ReadFreshItem(liveAddr);
+                                    if (afterItem != null)
+                                    {
+                                        currentAddr = liveAddr;
+                                        this.ItemAddress = liveAddr;
+                                        onItemAddressUpdated?.Invoke(liveAddr);
+                                        changed = true;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            afterItem = ItemModHelper.ReadFreshItem(currentAddr);
                             if (afterItem == null) continue;
                             var afterSig = BuildModSignature(afterItem);
                             if (!string.Equals(beforeSig, afterSig, StringComparison.Ordinal))
@@ -302,6 +365,13 @@ namespace LootValue
                                 this.TriggerJackpot(evalAfter.Reason);
                                 return;
                             }
+
+                            if ((afterItem.TryGetComponent<Base>(out var ab) && ab.IsCorrupted) ||
+                                (afterItem.TryGetComponent<Mods>(out var am) && am.IsMirrored))
+                            {
+                                this.status = $"PARADO: item virou Corrupted/Mirrored após {i} roll(s).";
+                                return;
+                            }
                         }
                         else if (!changed && i >= 3)
                         {
@@ -312,7 +382,7 @@ namespace LootValue
                         this.status = useRecipe && !string.IsNullOrEmpty(chosenOrbLabel)
                             ? $"RECIPE [{chosenOrbLabel}] ({i}/{maxRolls}) — ESC/F8 para parar"
                             : $"RODANDO ({i}/{maxRolls}) — ESC/F8 para parar";
-                        var sleepMs = delayMs + Random.Shared.Next(-25, 36);
+                        var sleepMs = delayMs + Random.Shared.Next(-12, 18);
                         if (sleepMs > 0) Thread.Sleep(sleepMs);
                     }
 
@@ -327,6 +397,11 @@ namespace LootValue
                     if (shiftHeld)
                     {
                         LootValueInput.SetShiftHeld(false);
+                        if (!token.IsCancellationRequested && !LootValueInput.IsKeyDown(LootValueInput.VkEscape))
+                        {
+                            Thread.Sleep(18);
+                            LootValueInput.RightClickCancelInPlace();
+                        }
                     }
 
                     this.running = false;
@@ -474,8 +549,9 @@ namespace LootValue
         private static string BuildModSignature(Item item)
         {
             if (!item.TryGetComponent<Mods>(out var mods)) return string.Empty;
+            var isCorrupted = item.TryGetComponent<Base>(out var b) && b.IsCorrupted;
             var sb = new StringBuilder(128);
-            sb.Append((int)mods.Rarity).Append('|');
+            sb.Append((int)mods.Rarity).Append('|').Append(isCorrupted ? 'C' : 'N').Append('|').Append(mods.IsIdentified ? 'I' : 'U').Append('|');
             foreach (var (name, vals) in mods.ExplicitMods)
             {
                 sb.Append(name).Append(':').Append(vals.value0).Append(',').Append(vals.value1).Append(';');

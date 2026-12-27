@@ -367,6 +367,12 @@ namespace LootValue
             SendKey(VkShift, down: held);
         }
 
+        internal static void SetCtrlHeld(bool held)
+        {
+            if (held && !CanSendInput()) return;
+            SendKey(VkControl, down: held);
+        }
+
         internal static bool SelectAllAndPaste(string text, bool pressEnter = true)
         {
             if (!CanSendInput() || string.IsNullOrEmpty(text)) return false;

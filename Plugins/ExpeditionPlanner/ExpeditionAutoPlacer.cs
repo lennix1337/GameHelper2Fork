@@ -93,6 +93,9 @@ namespace ExpeditionPlanner
                 return;
             }
 
+            // Hand foreground focus back to PoE2 from the UI thread immediately.
+            Core.Process.FocusGameWindow();
+
             this.running = true;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
@@ -102,12 +105,32 @@ namespace ExpeditionPlanner
             {
                 try
                 {
-                    if (!Core.Process.Foreground)
+                    if (!Core.Process.IsGameForegroundLive())
                     {
-                        Core.Process.FocusGameWindow();
-                        var dl = Environment.TickCount64 + 350;
-                        while (!Core.Process.Foreground && Environment.TickCount64 < dl) Thread.Sleep(20);
+                        var dl = Environment.TickCount64 + 450;
+                        var nextTry = 0L;
+                        while (!Core.Process.IsGameForegroundLive() && Environment.TickCount64 < dl)
+                        {
+                            var now = Environment.TickCount64;
+                            if (now >= nextTry)
+                            {
+                                Core.Process.FocusGameWindow();
+                                nextTry = now + 60;
+                            }
+
+                            Thread.Sleep(15);
+                        }
                     }
+
+                    if (!CanAct())
+                    {
+                        this.status = "Abortado: não foi possível focar o PoE2.";
+                        return;
+                    }
+
+                    // Toggle explosive placement mode ONCE before placing the chain.
+                    TapKey(vk);
+                    Thread.Sleep(Random.Shared.Next(65, 105));
 
                     var placed = 0;
                     foreach (var pt in points)
@@ -119,13 +142,11 @@ namespace ExpeditionPlanner
                         }
 
                         this.status = $"Colocando explosivo #{pt.Index} ({placed + 1}/{points.Count})";
-                        TapKey(vk);
-                        Thread.Sleep(Random.Shared.Next(80, 140));
                         if (!MoveBezier(pt.X, pt.Y)) return;
-                        Thread.Sleep(Random.Shared.Next(40, 75));
+                        Thread.Sleep(Random.Shared.Next(20, 38));
                         if (!LeftClick()) return;
                         placed++;
-                        Thread.Sleep(Random.Shared.Next(150, 240));
+                        Thread.Sleep(Random.Shared.Next(75, 125));
                     }
 
                     this.status = $"CONCLUÍDO: {placed}/{points.Count} explosivo(s) posicionados!";
@@ -141,7 +162,7 @@ namespace ExpeditionPlanner
             }, token);
         }
 
-        private static bool CanAct() => !Core.GHSettings.ReadOnlyMode && Core.Process.Foreground;
+        private static bool CanAct() => !Core.GHSettings.ReadOnlyMode && (Core.Process.Foreground || Core.Process.IsGameForegroundLive());
         private static bool IsEscDown() => (GetAsyncKeyState(VkEscape) & 0x8000) != 0;
 
         private static bool MoveBezier(int targetX, int targetY)
@@ -154,12 +175,12 @@ namespace ExpeditionPlanner
             if (dist < 6.0) return SetCursorPos(targetX, targetY);
             var px = -dy / dist;
             var py = dx / dist;
-            var arc = dist * 0.08 * (Random.Shared.Next(2) == 0 ? 1.0 : -1.0);
+            var arc = dist * 0.05 * (Random.Shared.Next(2) == 0 ? 1.0 : -1.0);
             var c1x = start.X + (dx * 0.32) + (px * arc);
             var c1y = start.Y + (dy * 0.32) + (py * arc);
             var c2x = start.X + (dx * 0.72) + (px * arc * 0.4);
             var c2y = start.Y + (dy * 0.72) + (py * arc * 0.4);
-            var steps = Math.Clamp((int)(8 + (dist / 60.0)), 10, 22);
+            var steps = Math.Clamp((int)(5 + (dist / 105.0)), 6, 12);
             for (var s = 1; s <= steps; s++)
             {
                 if (!CanAct() || IsEscDown()) return false;
@@ -169,7 +190,7 @@ namespace ExpeditionPlanner
                 var bx = (inv * inv * inv * start.X) + (3 * inv * inv * t * c1x) + (3 * inv * t * t * c2x) + (t * t * t * targetX);
                 var by = (inv * inv * inv * start.Y) + (3 * inv * inv * t * c1y) + (3 * inv * t * t * c2y) + (t * t * t * targetY);
                 SetCursorPos((int)Math.Round(bx), (int)Math.Round(by));
-                Thread.Sleep(Random.Shared.Next(4, 8));
+                Thread.Sleep(Random.Shared.Next(3, 6));
             }
 
             return true;
@@ -179,7 +200,7 @@ namespace ExpeditionPlanner
         {
             if (!CanAct()) return false;
             _ = SendInput(1, new[] { new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MouseeventfLeftdown } } } }, Marshal.SizeOf<INPUT>());
-            Thread.Sleep(Random.Shared.Next(55, 95));
+            Thread.Sleep(Random.Shared.Next(30, 55));
             return SendInput(1, new[] { new INPUT { type = InputMouse, u = new InputUnion { mi = new MOUSEINPUT { dwFlags = MouseeventfLeftup } } } }, Marshal.SizeOf<INPUT>()) == 1;
         }
 
@@ -187,7 +208,7 @@ namespace ExpeditionPlanner
         {
             var scan = (ushort)MapVirtualKey((uint)vk, 0);
             _ = SendInput(1, new[] { new INPUT { type = InputKeyboard, u = new InputUnion { ki = new KEYBDINPUT { wVk = (ushort)vk, wScan = scan, dwFlags = KeyeventfScancode } } } }, Marshal.SizeOf<INPUT>());
-            Thread.Sleep(Random.Shared.Next(40, 70));
+            Thread.Sleep(Random.Shared.Next(25, 45));
             _ = SendInput(1, new[] { new INPUT { type = InputKeyboard, u = new InputUnion { ki = new KEYBDINPUT { wVk = (ushort)vk, wScan = scan, dwFlags = KeyeventfScancode | KeyeventfKeyup } } } }, Marshal.SizeOf<INPUT>());
         }
     }

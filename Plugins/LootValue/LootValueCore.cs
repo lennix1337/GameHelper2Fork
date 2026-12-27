@@ -657,7 +657,11 @@ namespace LootValue
             if (gameFocused && this.craftCoachOpen && Utils.IsKeyPressedAndNotTimeout(VK.F8, 350))
             {
                 if (this.autoCraft.IsRunning) this.autoCraft.Stop();
-                else this.autoCraft.Start(this.Settings.CraftTargetPatterns);
+                else this.autoCraft.Start(
+                    this.Settings.CraftTargetPatterns,
+                    this.autoDetectedOrbs,
+                    this.ResolveLiveItemAddressAt,
+                    addr => this.craftCoachItemAddr = addr);
             }
 
             if (gameFocused && Utils.IsKeyPressedAndNotTimeout(VK.F9, 400))
@@ -2121,7 +2125,8 @@ namespace LootValue
                         rightAddress,
                         gameUi.RightPanel.Position,
                         gameUi.RightPanel.Size,
-                        out this.rightSlotReport);
+                        out this.rightSlotReport,
+                        includeUnpricedSlots: this.Settings.ShowBulkAutomationPanel);
                 }
                 else
                 {
@@ -2173,9 +2178,20 @@ namespace LootValue
                 Utils.IsKeyPressed(VK.MENU) &&
                 Utils.IsKeyPressedAndNotTimeout(VK.KEY_C, 500))
             {
+                var lockPanelAddr = leftAddress;
                 var hoveredAddr = GetHoveredSlotItemAddress(this.cachedLeftSlots, leftScroll);
-                if (hoveredAddr == IntPtr.Zero) hoveredAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
-                if (hoveredAddr == IntPtr.Zero) hoveredAddr = GetHoveredSlotItemAddress(this.cachedRitualSlots, ritualScroll);
+                if (hoveredAddr == IntPtr.Zero)
+                {
+                    lockPanelAddr = rightAddress;
+                    hoveredAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
+                }
+
+                if (hoveredAddr == IntPtr.Zero)
+                {
+                    lockPanelAddr = ritualAddress;
+                    hoveredAddr = GetHoveredSlotItemAddress(this.cachedRitualSlots, ritualScroll);
+                }
+
                 if (hoveredAddr != IntPtr.Zero)
                 {
                     this.craftCoachItemAddr = hoveredAddr;
@@ -2184,7 +2200,8 @@ namespace LootValue
                     this.nextCraftRefreshUtc = DateTime.MinValue;
                     if (LootValueInput.TryGetCursorPos(out var cx, out var cy))
                     {
-                        this.autoCraft.LockItem(hoveredAddr, cx, cy);
+                        var mouse = ImGui.GetIO().MousePos;
+                        this.autoCraft.LockItem(hoveredAddr, lockPanelAddr, cx, cy, mouse.X, mouse.Y);
                     }
                 }
             }
@@ -2431,7 +2448,11 @@ namespace LootValue
             if (Utils.IsKeyPressedAndNotTimeout(VK.F6, 400))
             {
                 if (this.autoVendor.IsRunning) this.autoVendor.Stop();
-                else this.autoVendor.Start(this.cachedTrashSlots);
+                else
+                {
+                    RefreshBulkTargets();
+                    this.autoVendor.Start(this.cachedTrashSlots);
+                }
             }
 
             if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(VK.F3, 400))
@@ -2477,6 +2498,7 @@ namespace LootValue
                 }
                 else if (ImGui.SmallButton("Vender/Desencantar (F6)##AvStart"))
                 {
+                    RefreshBulkTargets();
                     this.autoVendor.Start(this.cachedTrashSlots);
                 }
             }
@@ -2660,7 +2682,8 @@ namespace LootValue
             IntPtr panelAddress,
             Vector2 panelPosition,
             Vector2 panelSize,
-            out SlotScanReport report)
+            out SlotScanReport report,
+            bool includeUnpricedSlots = false)
         {
             report = new SlotScanReport(panelAddress);
             var candidatesByItem = new Dictionary<IntPtr, List<SlotElementCandidate>>();
@@ -2806,7 +2829,7 @@ namespace LootValue
                         itemBase.Contains("Tablet", StringComparison.OrdinalIgnoreCase);
                 }
 
-                if (valueText.Length == 0 && badgeText == null && !isBulkCandidate) continue;
+                if (!includeUnpricedSlots && valueText.Length == 0 && badgeText == null && !isBulkCandidate) continue;
 
                 slots.Add(new SlotInfo(itemAddress, position, size, valueText, selectedScroll, valueEx, badgeText, badgeColor, borderColor));
             }
@@ -3314,7 +3337,7 @@ namespace LootValue
                     ImGui.InputInt("Exalt Min Score##AcExSc", ref this.autoCraft.ExaltMinScore);
                     void OrbBtn(string key, string label)
                     {
-                        var cal = this.autoCraft.HasNamedOrb(key);
+                        var cal = this.autoCraft.HasNamedOrb(key) || this.autoDetectedOrbs.ContainsKey(key);
                         var act = string.Equals(this.autoCraft.ActiveOrbCaptureSlot, key, StringComparison.OrdinalIgnoreCase);
                         if (act) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.85f, 0.5f, 0.1f, 1f));
                         else if (cal) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.15f, 0.55f, 0.25f, 1f));
@@ -3338,10 +3361,8 @@ namespace LootValue
                     ImGui.SameLine();
                     OrbBtn("Alch", "Alch");
                     ImGui.SameLine();
-                    OrbBtn("Scour", "Scour");
-                    ImGui.SameLine();
                     OrbBtn("Vaal", "Vaal");
-                    ImGui.TextDisabled("Clique no orb acima, passe o mouse no slot e aperte F7.");
+                    ImGui.TextDisabled("Orbs no inv/aba detectados auto (verde). Clique + F7 para sobrescrever.");
                 }
                 ImGui.SetNextItemWidth(70f);
                 ImGui.InputInt("Min Mods Alvo##AcMin", ref this.autoCraft.MinTargetMatches);
@@ -3369,7 +3390,11 @@ namespace LootValue
                 {
                     if (ImGui.Button("AUTO-ROLL (F8)##AcStart", new Vector2(-1f, 0f)))
                     {
-                        this.autoCraft.Start(this.Settings.CraftTargetPatterns);
+                        this.autoCraft.Start(
+                            this.Settings.CraftTargetPatterns,
+                            this.autoDetectedOrbs,
+                            this.ResolveLiveItemAddressAt,
+                            addr => this.craftCoachItemAddr = addr);
                     }
                 }
 

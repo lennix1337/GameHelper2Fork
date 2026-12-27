@@ -75,6 +75,16 @@ namespace LootValue
                 {
                     return false;
                 }
+
+                if (!mods.IsIdentified && mods.Rarity == Rarity.Rare)
+                {
+                    return false;
+                }
+            }
+
+            if (item.TryGetComponent<Quality>(out var quality) && quality.ItemQuality >= 15)
+            {
+                return false;
             }
 
             if (settings.EnableRareXRay && RareItemEvaluator.Evaluate(item, settings.RareXRayMinScore) != null)
@@ -116,14 +126,23 @@ namespace LootValue
                 return;
             }
 
+            // Hand foreground focus back to PoE2 from the UI thread immediately.
+            Core.Process.FocusGameWindow();
+
             this.running = true;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
             var winArea = Core.Process.WindowArea;
             var targets = new List<TrashSlotCandidate>(trashSlots);
+            targets.Sort((a, b) =>
+            {
+                var col = ((int)(a.Pos.X / 48f)).CompareTo((int)(b.Pos.X / 48f));
+                return col != 0 ? col : a.Pos.Y.CompareTo(b.Pos.Y);
+            });
 
             _ = Task.Run(() =>
             {
+                var ctrlHeld = false;
                 try
                 {
                     if (!LootValueInput.EnsureGameFocused())
@@ -131,6 +150,10 @@ namespace LootValue
                         this.status = "Abortado: não foi possível focar o PoE2.";
                         return;
                     }
+
+                    LootValueInput.SetCtrlHeld(true);
+                    ctrlHeld = true;
+                    Thread.Sleep(LootValueInput.NextGaussianMs(18, 4, 12, 28));
 
                     var clicked = 0;
                     for (var i = 0; i < targets.Count; i++)
@@ -145,14 +168,14 @@ namespace LootValue
                         var cx = winArea.Left + (int)MathF.Round(t.Pos.X + (t.Size.X * 0.5f));
                         var cy = winArea.Top + (int)MathF.Round(t.Pos.Y + (t.Size.Y * 0.5f));
                         this.status = $"Vendendo {i + 1}/{targets.Count} (ESC para parar)...";
-                        if (!LootValueInput.CtrlLeftClickAt(cx, cy))
+                        if (!LootValueInput.LeftClickAt(cx, cy, jitterPx: 2, holdShift: false, fast: true))
                         {
                             this.status = $"Abortado ({clicked}/{targets.Count}).";
                             return;
                         }
 
                         clicked++;
-                        Thread.Sleep(LootValueInput.NextGaussianMs(125, 28, 78, 210));
+                        Thread.Sleep(LootValueInput.NextGaussianMs(32, 8, 20, 52));
                     }
 
                     this.status = $"CONCLUÍDO: {clicked} item(ns) lixo movidos/vendidos!";
@@ -163,6 +186,11 @@ namespace LootValue
                 }
                 finally
                 {
+                    if (ctrlHeld)
+                    {
+                        LootValueInput.SetCtrlHeld(false);
+                    }
+
                     this.running = false;
                 }
             }, token);

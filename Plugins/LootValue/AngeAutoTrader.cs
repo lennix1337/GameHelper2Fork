@@ -208,6 +208,9 @@ namespace LootValue
                 return;
             }
 
+            // Hand foreground focus back to PoE2 from the UI thread immediately.
+            Core.Process.FocusGameWindow();
+
             this.running = true;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
@@ -311,6 +314,9 @@ namespace LootValue
                 this.status = "Abra a janela da Ange antes de iniciar o Daemon.";
                 return;
             }
+
+            // Hand foreground focus back to PoE2 from the UI thread immediately.
+            Core.Process.FocusGameWindow();
 
             this.running = true;
             this.daemonRunning = true;
