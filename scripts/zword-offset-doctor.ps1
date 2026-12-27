@@ -226,6 +226,74 @@ Add-Check 'MinimapIcon' 'DatRowPtr'      '0x20' $mmDatRow
 Add-Check 'MinimapIcon' 'IsHidden'       '0x38' $mmHidden
 Add-Check 'MinimapIcon' 'IsRegistered'   '0x39' $mmRegistered
 
+# 8. Shrine (ShrineDatRowPtr = 0x28, ShrineDatFilePtr = 0x30)
+$shrineFuncs = Find-AnchorFunc -Query 'FlaskFountainPopupBase' -MustContainText 'Art/2DArt/UIImages/InGame/Royale/FlaskFountainPopupBase'
+$shrineRow = ''; $shrineFile = ''
+foreach ($fn in $shrineFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if ($code -match '"Shrine"' -and $code -match '\w+->field_([0-9a-fA-F]+);\s*struct\s+\w+\s*\*\w+\s*=\s*\w+->field_([0-9a-fA-F]+);') {
+        $shrineRow = '0x' + $Matches[1]
+        $shrineFile = '0x' + $Matches[2]
+        break
+    }
+}
+Add-Check 'Shrine' 'ShrineDatRowPtr'  '0x28' $shrineRow
+Add-Check 'Shrine' 'ShrineDatFilePtr' '0x30' $shrineFile
+
+# 9. Sockets (SocketTypes = 0x18, SocketedItems = 0x30, SocketGroups = 0x60)
+$sockFuncs = Find-AnchorFunc -Query 'ReservationErrorCompanionLimitReached1' -MustContainText 'ReservationErrorCompanionLimitReached1'
+$sockGetAddr = ''; $sockItems = ''; $sockGroups = ''; $sockTypes = ''
+foreach ($fn in $sockFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if (-not $sockItems -and $code -match '\*\s*8\s*\+\s*(0x[0-9a-fA-F]+)\)') {
+        $sockItems = $Matches[1]
+    }
+    if (-not $sockGetAddr -and $code -match 'uint64_t\s+(\w+)\s*=\s*(sub_[0-9a-fA-F]+)\([^)]+\)[\s\S]{0,160}\(uint32_t\)(sub_[0-9a-fA-F]+)\(\1\)') {
+        $sockGetAddr = $Matches[2] -replace '^sub_', '0x'
+        $countAddr = $Matches[3] -replace '^sub_', '0x'
+        $countCode = (zword decompile $ExePath $countAddr --text) -join "`n"
+        if ($countCode -match 'uint64_t\s+\w+\s*=\s*\w+->field_([0-9a-fA-F]+);') {
+            $sockGroups = '0x' + $Matches[1]
+        }
+    }
+}
+if ($sockGetAddr) {
+    $sockCallersJson = zword callers $ExePath $sockGetAddr | ConvertFrom-Json
+    foreach ($caller in $sockCallersJson.callers) {
+        $cCode = (zword decompile $ExePath $caller.address --text) -join "`n"
+        if ($cCode -match '\*\s*4\s*\+\s*(0x[0-9a-fA-F]+)\)\s*==\s*4') {
+            $sockTypes = $Matches[1]
+            break
+        }
+    }
+}
+Add-Check 'Sockets' 'SocketTypes'   '0x18' $sockTypes
+Add-Check 'Sockets' 'SocketedItems' '0x30' $sockItems
+Add-Check 'Sockets' 'SocketGroups'  '0x60' $sockGroups
+
+# 10. AreaTransition (WorldAreaId = 0x28, TransitionType = 0x2c, WorldAreaDatRowPtr = 0x48)
+$atFuncs = Find-AnchorFunc -Query 'AreaTransition' -MustContainText 'AreaTransition' -Limit 32
+$atAreaId = ''; $atType = ''; $atRow = ''
+foreach ($fn in $atFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if ($code -match 'Data/Balance/WorldAreas\.dat' -and $code -match 'uint8_t\s+pad_0\[0x[0-9a-fA-F]+\];\s*uint16_t\s+field_([0-9a-fA-F]+);\s*uint8_t\s+pad_[0-9a-fA-F]+\[2\];\s*uint8_t\s+field_([0-9a-fA-F]+);') {
+        $atAreaId = '0x' + $Matches[1]
+        $atType = '0x' + $Matches[2]
+        break
+    }
+}
+$vaalFuncs = Find-AnchorFunc -Query 'VaalSideArea' -MustContainText 'VaalSideArea'
+foreach ($fn in $vaalFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if ($code -match 'rcx\s*\+\s*[0-9]+\s*/\*\s*(0x[0-9a-fA-F]+)\s+bytes\s*\*/\);\s*if\s*\(\w+\s*==\s*0\)\s*return') {
+        $atRow = $Matches[1]
+        break
+    }
+}
+Add-Check 'AreaTransition' 'WorldAreaId'        '0x28' $atAreaId
+Add-Check 'AreaTransition' 'TransitionType'     '0x2c' $atType
+Add-Check 'AreaTransition' 'WorldAreaDatRowPtr' '0x48' $atRow
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 

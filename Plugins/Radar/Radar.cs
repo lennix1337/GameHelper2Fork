@@ -257,6 +257,8 @@ namespace Radar
             ImGuiHelper.ToolTip(this.PluginText.T("settings.show_icon_paths.tooltip", "Global on/off for entity-icon pathing. Does not affect individual icon path settings."));
             ImGui.Checkbox("Show Native MinimapIcon Fallbacks (zword)", ref this.Settings.ShowNativeMinimapIcons);
             ImGuiHelper.ToolTip("Displays unmapped active PoE2 MinimapIcon entities (vaults, special chests, league mechanics, shrines, side areas) without duplicating icons already drawn by Radar.");
+            ImGui.Checkbox("Show AreaTransition Destination Labels (zword)", ref this.Settings.ShowAreaTransitionLabels);
+            ImGuiHelper.ToolTip("Labels AreaTransition doors, boss arenas, and side areas with their destination name from WorldAreas.dat.");
             ImGui.DragFloat(this.PluginText.Label("settings.icon_path_thickness", "Icon Path Thickness", "RadarIconPathThickness"), ref this.Settings.IconPathThickness, 0.1f, 0.1f, 10.0f, "%.1f");
             ImGui.Checkbox(this.PluginText.Label("settings.hide_reached_paths", "Hide reached paths for current map", "RadarHideReachedPaths"), ref this.Settings.HideReachedPaths);
             ImGuiHelper.ToolTip(this.PluginText.T("settings.hide_reached_paths.tooltip", "When you get close to a path target (entity, terrain POI or tile), its path stops being drawn for the rest of the current map. Resets automatically on area change."));
@@ -1231,9 +1233,19 @@ namespace Radar
                     hasAzmeriMinimapIcon = true;
                 }
 
+                AreaTransition? areaTrans = null;
+                var hasAreaTransitionLabel = false;
+                if (this.Settings.ShowAreaTransitionLabels &&
+                    entityValue.TryGetComponent<AreaTransition>(out areaTrans) &&
+                    !string.IsNullOrWhiteSpace(areaTrans.DestinationName))
+                {
+                    hasAreaTransitionLabel = true;
+                }
+
                 MinimapIcon? nativeMmIcon = null;
                 var hasNativeMinimapFallback = false;
-                if (this.Settings.ShowNativeMinimapIcons &&
+                if (!hasAreaTransitionLabel &&
+                    this.Settings.ShowNativeMinimapIcons &&
                     entityValue.EntityState == EntityStates.Useless &&
                     !hasAzmeriMinimapIcon &&
                     !isLoathsomeMire &&
@@ -1254,6 +1266,7 @@ namespace Radar
                     !hasAzmeriMinimapIcon &&
                     !isLoathsomeMire &&
                     !isDeliriumShardBoss &&
+                    !hasAreaTransitionLabel &&
                     !hasNativeMinimapFallback)
                 {
                     this.ForgetOpenedStrongbox(entityValue);
@@ -1271,6 +1284,25 @@ namespace Radar
                 if (screenPos.X < clipMin.X - clipPadding || screenPos.X > clipMax.X + clipPadding ||
                     screenPos.Y < clipMin.Y - clipPadding || screenPos.Y > clipMax.Y + clipPadding)
                 {
+                    continue;
+                }
+
+                if (hasAreaTransitionLabel && areaTrans?.DestinationName is { Length: > 0 } destName)
+                {
+                    var label = $"→ {destName}";
+                    var isImportant = IsImportantAreaDestination(destName, areaTrans.DestinationId);
+                    var color = isImportant
+                        ? new Vector4(1f, 215f / 255f, 64f / 255f, 1f)
+                        : new Vector4(90f / 255f, 225f / 255f, 1f, 1f);
+                    var colU32 = ImGui.ColorConvertFloat4ToU32(color);
+                    fgDraw.AddCircleFilled(screenPos, 5f, ImGuiHelper.Color(0, 0, 0, 220));
+                    fgDraw.AddCircleFilled(screenPos, 3.8f, colU32);
+                    var textHalf = this.GetTextHalfSize(label);
+                    var pillMin = new Vector2(screenPos.X + 7f, screenPos.Y - textHalf.Y - 1f);
+                    var pillMax = new Vector2(pillMin.X + (textHalf.X * 2f) + 6f, pillMin.Y + (textHalf.Y * 2f) + 2f);
+                    fgDraw.AddRectFilled(pillMin, pillMax, ImGuiHelper.Color(12, 14, 18, 220), 3f);
+                    fgDraw.AddRect(pillMin, pillMax, colU32, 3f, ImDrawFlags.None, 1f);
+                    fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(pillMin.X + 3f, pillMin.Y + 1f), colU32, label);
                     continue;
                 }
 
@@ -1422,6 +1454,19 @@ namespace Radar
                         }
 
                         DrawIcon(shrineIcon);
+                        if (shrineComp != null && !string.IsNullOrEmpty(shrineComp.DisplayName))
+                        {
+                            var shrineCol = shrineComp.IsHighValue
+                                ? ImGuiHelper.Color(255, 215, 64, 255)
+                                : ImGuiHelper.Color(110, 230, 255, 255);
+                            var sTextHalf = this.GetTextHalfSize(shrineComp.DisplayName);
+                            var sPillMin = new Vector2(screenPos.X + 8f, screenPos.Y - sTextHalf.Y - 1f);
+                            var sPillMax = new Vector2(sPillMin.X + (sTextHalf.X * 2f) + 6f, sPillMin.Y + (sTextHalf.Y * 2f) + 2f);
+                            fgDraw.AddRectFilled(sPillMin, sPillMax, ImGuiHelper.Color(12, 14, 18, 215), 3f);
+                            fgDraw.AddRect(sPillMin, sPillMax, shrineCol, 3f, ImDrawFlags.None, 1f);
+                            fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(sPillMin.X + 3f, sPillMin.Y + 1f), shrineCol, shrineComp.DisplayName);
+                        }
+
                         break;
                     case EntityTypes.Monster:
                         if (entityValue.TryGetComponent<Stats>(out var monsterStats) &&
@@ -2983,6 +3028,25 @@ namespace Radar
                 Core.Process.WindowArea.Width / 2f,
                 Core.Process.WindowArea.Height / 2f);
             return Vector2.Distance(screenPos, screenCenter) > 35f;
+        }
+
+        private static readonly string[] ImportantAreaKeywords =
+        {
+            "Boss", "Arena", "Vaal", "Citadel", "Vault", "Trial", "Sanctum", "Pinnacle"
+        };
+
+        private static bool IsImportantAreaDestination(string name, string? id)
+        {
+            foreach (var kw in ImportantAreaKeywords)
+            {
+                if (name.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrEmpty(id) && id.Contains(kw, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static readonly string[] IgnoredMinimapIconSubstrings =

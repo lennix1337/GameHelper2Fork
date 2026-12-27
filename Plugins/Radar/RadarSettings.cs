@@ -205,6 +205,12 @@ namespace Radar
         public bool ShowNativeMinimapIcons = true;
 
         /// <summary>
+        /// When enabled, draws destination labels on AreaTransition entities using
+        /// zword-verified WorldAreas.dat pointers.
+        /// </summary>
+        public bool ShowAreaTransitionLabels = true;
+
+        /// <summary>
         /// When enabled, once the player gets close to a target that has a path,
         /// that target is remembered for the current map and its path is no longer drawn.
         /// Reset on area change or via the "Reset Reached Paths" button.

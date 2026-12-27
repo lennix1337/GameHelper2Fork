@@ -36,6 +36,13 @@ namespace LootValue
 
         public static (string Tag, uint Color, uint Border)? Classify(Item item, string customBasesCsv)
         {
+            if (item != null &&
+                item.TryGetComponent<Sockets>(out var sockets) &&
+                sockets.IsExceptionalForPath(item.Path))
+            {
+                return ($"★ {sockets.SocketCount}S EXCEPTIONAL", 0xFF00D7FFu, 0xCC00D7FFu);
+            }
+
             if (item == null || !item.TryGetComponent<Mods>(out var mods) || mods.Rarity > Rarity.Magic)
             {
                 return null;

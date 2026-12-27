@@ -1,5 +1,6 @@
 ﻿namespace GameOffsets.Objects.Components
 {
+    using System;
     using System.Runtime.InteropServices;
 
     [StructLayout(LayoutKind.Explicit, Pack = 1)]
@@ -9,7 +10,8 @@
 
         // [FieldOffset(0x0020)] public int EntityIdWhoLastPickedTheShrine;
         [FieldOffset(0x0024)] public bool IsUsed;
-        // [FieldOffset(0x0030)] public long ShrineDatRowPtr; //ShrineDatRowStruct
+        [FieldOffset(0x0028)] public IntPtr ShrineDatRowPtr; // Verified via zword: sub_1410168e0 (v8->field_28)
+        [FieldOffset(0x0030)] public IntPtr ShrineDatFilePtr; // Verified via zword: sub_1410168e0 (v8->field_30)
     }
 
     /*

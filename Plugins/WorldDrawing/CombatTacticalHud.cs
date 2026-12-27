@@ -95,6 +95,13 @@ namespace WorldDrawing
         private static readonly (string Keyword, string Tag, uint Color)[] RareModDefs =
         {
             ("ManaSiphon", "MANA SIPHON", 0xFFFF8833u),
+            ("SoulEater", "SOUL EATER", 0xFF2222FFu),
+            ("SiphonsFlask", "NO FLASK", 0xFFFF66CCu),
+            ("FlaskDrain", "NO FLASK", 0xFFFF66CCu),
+            ("Drought", "NO FLASK", 0xFFFF66CCu),
+            ("LightningMirage", "MIRAGE", 0xFFFFFF44u),
+            ("CorruptedBlood", "CORR BLOOD", 0xFF3333FFu),
+            ("ShroudWalker", "TELEPORT", 0xFFFF88FFu),
             ("Proximal", "PROXIMAL", 0xFFFF55FFu),
             ("TemporalBubble", "TEMP BUBBLE", 0xFFFFFF33u),
             ("Volatile", "VOLATILE", 0xFF3333FFu),
@@ -138,6 +145,8 @@ namespace WorldDrawing
         private double bossTtkSec = -1;
         private string? comboText;
         private uint comboColor;
+        private string? killerModAlertText;
+        private uint killerModAlertColor;
 
         private static readonly string[] ComboSkillKeywords = { "Cry", "Shout", "Banner", "Berserk", "Tempest", "BloodRage" };
 
@@ -156,6 +165,7 @@ namespace WorldDrawing
             this.bossElectrocutePct = 0;
             this.bossHasResists = false;
             this.comboText = null;
+            this.killerModAlertText = null;
             this.cachedRareTags.Clear();
             this.nextScanMs = 0;
         }
@@ -188,6 +198,19 @@ namespace WorldDrawing
                 {
                     this.DrawCachedRareTags(bgDraw, font, fontSize, world, entry.Render, entry.Tags);
                 }
+            }
+
+            if (showRareModTags && !string.IsNullOrEmpty(this.killerModAlertText))
+            {
+                var viewport = ImGui.GetMainViewport();
+                var textSize = ImGui.CalcTextSize(this.killerModAlertText);
+                var centerX = viewport.WorkPos.X + (viewport.WorkSize.X * 0.5f);
+                var topY = viewport.WorkPos.Y + 42f;
+                var min = new Vector2(centerX - (textSize.X * 0.5f) - 10f, topY - 4f);
+                var max = new Vector2(centerX + (textSize.X * 0.5f) + 10f, topY + textSize.Y + 4f);
+                bgDraw.AddRectFilled(min, max, 0xE0140A10u, 5f);
+                bgDraw.AddRect(min, max, this.killerModAlertColor, 5f, ImDrawFlags.None, 1.8f);
+                bgDraw.AddText(new Vector2(centerX - (textSize.X * 0.5f), topY), this.killerModAlertColor, this.killerModAlertText);
             }
 
             if (showComboWeakAura && !string.IsNullOrEmpty(this.comboText) &&
@@ -230,6 +253,8 @@ namespace WorldDrawing
             var bestBossDist = float.MaxValue;
             Entity? bestBoss = null;
             this.cachedRareTags.Clear();
+            this.killerModAlertText = null;
+            this.killerModAlertColor = 0;
 
             foreach (var entity in area.AwakeEntities.Values)
             {
@@ -294,6 +319,24 @@ namespace WorldDrawing
                     if (this.scratchMatched.Count > 0)
                     {
                         this.cachedRareTags.Add((render, new List<(string Tag, uint Color)>(this.scratchMatched)));
+                        if (dist <= 55f)
+                        {
+                            foreach (var (tag, col) in this.scratchMatched)
+                            {
+                                if (tag == "SOUL EATER")
+                                {
+                                    this.killerModAlertText = "⚠ SOUL EATER PERTO!";
+                                    this.killerModAlertColor = col;
+                                    break;
+                                }
+
+                                if (tag == "MANA SIPHON" && this.killerModAlertText == null)
+                                {
+                                    this.killerModAlertText = "⚠ MANA SIPHON PERTO!";
+                                    this.killerModAlertColor = col;
+                                }
+                            }
+                        }
                     }
                 }
             }
