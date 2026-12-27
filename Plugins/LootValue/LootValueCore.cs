@@ -76,9 +76,13 @@ namespace LootValue
         private readonly Dictionary<string, (string Tag, uint Color)> groundSpecialTags = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(uint EntityId, Render Render, string Label, double ValueEx)> cachedOffScreenDrops = new();
         private readonly Dictionary<string, long> ownedAlvaStacks = new(StringComparer.OrdinalIgnoreCase);
+        private readonly FlipLedger flipLedger = new();
+        private string copiedToastText = string.Empty;
+        private DateTime copiedToastUntilUtc = DateTime.MinValue;
         private bool isAlvaExchangeOpen;
         private bool showAlvaArbitrageWindow;
         private bool arbitrageOwnedOnly;
+        private bool arbitrageAffordableOnly = true;
         private CachedRitualOverlayPlan? cachedRitualPlan;
         private IntPtr craftCoachItemAddr;
         private bool craftCoachOpen;
@@ -133,6 +137,7 @@ namespace LootValue
 
             PoeNinjaPriceFetcher.Configure(this.Settings.PriceSource, this.ResolveLeague(), this.Settings.RefreshIntervalMin);
             PoeNinjaPriceFetcher.Initialize(this.DllDirectory);
+            this.flipLedger.Load(Path.Join(this.DllDirectory, "config", "flips.json"));
         }
 
         private bool TryMigrateLeagueDefault()
@@ -1805,6 +1810,13 @@ namespace LootValue
             this.craftCoachOpen = open;
         }
 
+        private void CopyToClipboardWithToast(string text)
+        {
+            ImGui.SetClipboardText(text);
+            this.copiedToastText = $"Copied: {text}";
+            this.copiedToastUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
+        }
+
         private void DrawAlvaArbitrageWindow()
         {
             var (scoutDivChaos, scoutExChaos) = PoeNinjaPriceFetcher.GetCurrencyRates();
@@ -1818,9 +1830,9 @@ namespace LootValue
                 this.Settings.ArbitrageMinSpreadPct);
 
             var open = this.showAlvaArbitrageWindow || this.isAlvaExchangeOpen;
-            ImGui.SetNextWindowSize(new Vector2(820f, 390f), ImGuiCond.FirstUseEver);
-            ImGui.SetNextWindowBgAlpha(0.92f);
-            if (!ImGui.Begin("Alva Arbitrage & Flip Scanner##LootValueAlvaArb", ref open))
+            ImGui.SetNextWindowSize(new Vector2(960f, 440f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowBgAlpha(0.94f);
+            if (!ImGui.Begin("Alva Trading Terminal (GOD Mode)##LootValueAlvaArb", ref open))
             {
                 ImGui.End();
                 this.showAlvaArbitrageWindow = false;
@@ -1828,6 +1840,9 @@ namespace LootValue
             }
 
             var snap = CurrencyArbitrageEngine.LatestSnapshot;
+            var exPerDiv = snap != null && snap.NinjaExPerDiv > 0
+                ? snap.NinjaExPerDiv
+                : Math.Max(1.0, PoeNinjaPriceFetcher.DivineToExaltedRate);
             if (snap != null && snap.NinjaExPerDiv > 0)
             {
                 var exPerChaos = snap.NinjaChaosPerDiv > 0 ? snap.NinjaExPerDiv / snap.NinjaChaosPerDiv : 0;
@@ -1840,10 +1855,24 @@ namespace LootValue
                 ImGui.TextDisabled("Scanning poe.ninja exchange orderbooks...");
             }
 
-            ImGui.Checkbox("Owned Only", ref this.arbitrageOwnedOnly);
-            ImGui.SameLine();
+            if (DateTime.UtcNow < this.copiedToastUntilUtc && !string.IsNullOrEmpty(this.copiedToastText))
+            {
+                ImGui.SameLine();
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.45f, 1f), $"  [{this.copiedToastText}]");
+            }
+
             ImGui.SetNextItemWidth(100f);
             ImGui.DragFloat("Budget (ex)", ref this.Settings.ArbitrageBudgetEx, 25f, 10f, 50000f, "%.0f");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90f);
+            ImGui.SliderFloat("Min Vol", ref this.Settings.ArbitrageMinVolumeDiv, 1f, 200f, "%.0f d");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90f);
+            ImGui.SliderFloat("Min Spread", ref this.Settings.ArbitrageMinSpreadPct, 1f, 30f, "%.1f%%");
+            ImGui.SameLine();
+            ImGui.Checkbox("Owned Only", ref this.arbitrageOwnedOnly);
+            ImGui.SameLine();
+            ImGui.Checkbox("Fit Budget", ref this.arbitrageAffordableOnly);
             ImGui.SameLine();
             if (ImGui.Button(CurrencyArbitrageEngine.IsScanning ? "Scanning..." : "Refresh Now##LvArbRefresh"))
             {
@@ -1858,57 +1887,41 @@ namespace LootValue
                     force: true);
             }
 
-            ImGui.Separator();
             if (snap?.Error != null)
             {
                 ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), snap.Error);
             }
-            else if (snap == null || snap.Opportunities.Count == 0)
-            {
-                ImGui.TextDisabled("No opportunities matching current volume/spread filters.");
-            }
-            else if (ImGui.BeginTable("AlvaArbTable", 7, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp))
-            {
-                ImGui.TableSetupColumn("Item");
-                ImGui.TableSetupColumn("Category");
-                ImGui.TableSetupColumn("Strategy");
-                ImGui.TableSetupColumn("Spread %");
-                ImGui.TableSetupColumn("Est. Profit");
-                ImGui.TableSetupColumn("Vol (div)");
-                ImGui.TableSetupColumn("7d / Owned");
-                ImGui.TableHeadersRow();
 
-                var budgetEx = Math.Max(10.0, this.Settings.ArbitrageBudgetEx);
-                foreach (var o in snap.Opportunities)
+            var budgetEx = Math.Max(10.0, this.Settings.ArbitrageBudgetEx);
+            ImGui.Separator();
+            if (ImGui.BeginTabBar("AlvaTradingTabs"))
+            {
+                if (ImGui.BeginTabItem($"Triangular ({snap?.TriangularOpportunities.Count ?? 0})##TabTri"))
                 {
-                    if (this.arbitrageOwnedOnly && o.OwnedQty <= 0) continue;
-
-                    var estProfit = budgetEx * (o.SpreadPct / 100.0);
-                    var rowColor = o.OwnedQty > 0
-                        ? new Vector4(0.35f, 1f, 1f, 1f)
-                        : o.SpreadPct >= 8.0
-                            ? new Vector4(0.35f, 1f, 0.45f, 1f)
-                            : new Vector4(1f, 0.88f, 0.35f, 1f);
-
-                    ImGui.TableNextRow();
-                    ImGui.TableNextColumn();
-                    ImGui.TextColored(rowColor, o.ItemName);
-                    ImGui.TableNextColumn();
-                    ImGui.TextDisabled(o.Category);
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted(o.Strategy);
-                    ImGui.TableNextColumn();
-                    ImGui.TextColored(rowColor, $"{o.SpreadPct:0.0}%");
-                    ImGui.TableNextColumn();
-                    ImGui.TextColored(new Vector4(0.4f, 1f, 0.5f, 1f), $"+{estProfit:0.#} ex");
-                    ImGui.TableNextColumn();
-                    ImGui.TextUnformatted($"{o.VolumeDiv:0.#}");
-                    ImGui.TableNextColumn();
-                    var ownTxt = o.OwnedQty > 0 ? $" | Own:{o.OwnedQty}" : string.Empty;
-                    ImGui.TextUnformatted($"{o.Trend7dPct:+0.0;-0.0;0}%{ownTxt}");
+                    this.DrawAlvaOppTable(snap?.TriangularOpportunities, budgetEx, isMaker: false);
+                    ImGui.EndTabItem();
                 }
 
-                ImGui.EndTable();
+                if (ImGui.BeginTabItem($"Market Making ({snap?.MarketMakingOpportunities.Count ?? 0})##TabMaker"))
+                {
+                    this.DrawAlvaOppTable(snap?.MarketMakingOpportunities, budgetEx, isMaker: true);
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem($"Sell Optimizer ({snap?.SellOptimizerItems.Count ?? 0})##TabSell"))
+                {
+                    this.DrawAlvaSellOptimizerTab(snap, exPerDiv);
+                    ImGui.EndTabItem();
+                }
+
+                var ledgerSummary = this.flipLedger.GetSummary(exPerDiv);
+                if (ImGui.BeginTabItem($"Flip Ledger ({ledgerSummary.ActiveCount} active)##TabLedger"))
+                {
+                    this.DrawAlvaFlipLedgerTab(snap, ledgerSummary, exPerDiv);
+                    ImGui.EndTabItem();
+                }
+
+                ImGui.EndTabBar();
             }
 
             ImGui.End();
@@ -1916,6 +1929,218 @@ namespace LootValue
             {
                 this.showAlvaArbitrageWindow = false;
             }
+        }
+
+        private void DrawAlvaOppTable(IReadOnlyList<ArbitrageOpportunity>? opps, double budgetEx, bool isMaker)
+        {
+            if (opps == null || opps.Count == 0)
+            {
+                ImGui.TextDisabled("No same-source opportunities matching current filters.");
+                return;
+            }
+
+            const ImGuiTableFlags flags = ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp;
+            if (!ImGui.BeginTable(isMaker ? "MakerTable" : "TriTable", 8, flags))
+            {
+                return;
+            }
+
+            ImGui.TableSetupColumn("Item");
+            ImGui.TableSetupColumn(isMaker ? "Maker Bid -> Ask" : "Route");
+            ImGui.TableSetupColumn("Unit (ex)");
+            ImGui.TableSetupColumn("Qty");
+            ImGui.TableSetupColumn("Profit");
+            ImGui.TableSetupColumn("Ex/1k Gold");
+            ImGui.TableSetupColumn("Vol / 7d");
+            ImGui.TableSetupColumn("Actions");
+            ImGui.TableHeadersRow();
+
+            foreach (var o in opps)
+            {
+                if (this.arbitrageOwnedOnly && o.OwnedQty <= 0) continue;
+                if (this.arbitrageAffordableOnly && o.UnitPriceEx > budgetEx) continue;
+
+                var tm = CurrencyArbitrageEngine.ComputeTradeMetrics(o.UnitPriceEx, o.SpreadPct, budgetEx);
+                var rowColor = o.OwnedQty > 0
+                    ? new Vector4(0.35f, 1f, 1f, 1f)
+                    : tm.ExPer1kGold >= 40.0
+                        ? new Vector4(0.35f, 1f, 0.45f, 1f)
+                        : new Vector4(1f, 0.88f, 0.35f, 1f);
+
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextColored(rowColor, o.ItemName);
+
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(isMaker ? $"{o.MakerBidEx:0.#} -> {o.MakerAskEx:0.#} ex" : $"{o.Strategy} ({o.SpreadPct:0.0}%)");
+
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{o.UnitPriceEx:0.#}");
+
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{tm.Qty}x");
+
+                ImGui.TableNextColumn();
+                ImGui.TextColored(new Vector4(0.4f, 1f, 0.5f, 1f), $"+{tm.EstProfitEx:0.#} ex");
+
+                ImGui.TableNextColumn();
+                ImGui.TextColored(rowColor, $"{tm.ExPer1kGold:0.#}");
+
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{o.VolumeDiv:0}d | {o.Trend7dPct:+0;-0;0}%");
+
+                ImGui.TableNextColumn();
+                if (ImGui.SmallButton($"Copy##cp_{(isMaker ? "m" : "t")}_{o.ItemName}"))
+                {
+                    this.CopyToClipboardWithToast(o.ItemName);
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"+Track##tr_{(isMaker ? "m" : "t")}_{o.ItemName}"))
+                {
+                    this.flipLedger.AddTrade(o.ItemName, tm.Qty, tm.TotalCostEx, tm.TotalCostEx + tm.EstProfitEx, o.Strategy);
+                    this.copiedToastText = $"Tracked {tm.Qty}x {o.ItemName}";
+                    this.copiedToastUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
+                }
+            }
+
+            ImGui.EndTable();
+        }
+
+        private void DrawAlvaSellOptimizerTab(ArbitrageSnapshot? snap, double exPerDiv)
+        {
+            if (snap == null || snap.SellOptimizerItems.Count == 0)
+            {
+                ImGui.TextDisabled("Open Alva Currency Exchange so owned stacks are scanned.");
+                return;
+            }
+
+            var totalOwnedEx = snap.SellOptimizerItems.Sum(i => i.OwnedValueEx);
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.55f, 1f), $"Owned Total: {totalOwnedEx:0.#} ex ({totalOwnedEx / exPerDiv:0.00} div)");
+            ImGui.Separator();
+
+            if (!ImGui.BeginTable("SellOptTable", 6, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp))
+            {
+                return;
+            }
+
+            ImGui.TableSetupColumn("Item");
+            ImGui.TableSetupColumn("Owned");
+            ImGui.TableSetupColumn("Value (ex)");
+            ImGui.TableSetupColumn("Best Currency");
+            ImGui.TableSetupColumn("7d Trend");
+            ImGui.TableSetupColumn("Copy");
+            ImGui.TableHeadersRow();
+
+            foreach (var o in snap.SellOptimizerItems)
+            {
+                var isHot = o.Trend7dPct >= 15.0;
+                var col = isHot ? new Vector4(0.35f, 1f, 0.45f, 1f) : new Vector4(1f, 0.92f, 0.6f, 1f);
+                ImGui.TableNextRow();
+                ImGui.TableNextColumn();
+                ImGui.TextColored(col, o.ItemName);
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(o.OwnedQty.ToString());
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{o.OwnedValueEx:0.#}");
+                ImGui.TableNextColumn();
+                ImGui.TextColored(col, isHot ? $"SELL NOW ({o.BestSellCurrency})" : o.BestSellCurrency);
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{o.Trend7dPct:+0.0;-0.0;0}%");
+                ImGui.TableNextColumn();
+                if (ImGui.SmallButton($"Copy##cp_s_{o.ItemName}"))
+                {
+                    this.CopyToClipboardWithToast(o.ItemName);
+                }
+            }
+
+            ImGui.EndTable();
+        }
+
+        private void DrawAlvaFlipLedgerTab(ArbitrageSnapshot? snap, FlipLedgerSummary summary, double exPerDiv)
+        {
+            ImGui.TextColored(
+                new Vector4(0.35f, 1f, 0.55f, 1f),
+                $"Active: {summary.ActiveCount} ({summary.ActiveInvestedEx:0.#} ex) | Closed: {summary.ClosedCount} | Realized Profit: {summary.RealizedProfitEx:+0.#;-0.#;0} ex ({summary.RealizedProfitDiv:+0.00;-0.00;0} div)");
+            ImGui.Separator();
+
+            if (this.flipLedger.Trades.Count == 0)
+            {
+                ImGui.TextDisabled("Click '+Track' on any opportunity to log and track flips.");
+                return;
+            }
+
+            if (!ImGui.BeginTable("LedgerTable", 6, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp))
+            {
+                return;
+            }
+
+            ImGui.TableSetupColumn("Status");
+            ImGui.TableSetupColumn("Item");
+            ImGui.TableSetupColumn("Buy Total");
+            ImGui.TableSetupColumn("Target / Live");
+            ImGui.TableSetupColumn("Profit");
+            ImGui.TableSetupColumn("Actions");
+            ImGui.TableHeadersRow();
+
+            string? closeId = null;
+            double closeAmt = 0;
+            string? removeId = null;
+
+            foreach (var t in this.flipLedger.Trades)
+            {
+                ImGui.TableNextRow();
+                if (t.IsClosed)
+                {
+                    var profit = t.ActualSellTotalEx - t.BuyTotalEx;
+                    ImGui.TableNextColumn();
+                    ImGui.TextDisabled("CLOSED");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{t.Qty}x {t.ItemName}");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{t.BuyTotalEx:0.#} ex");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{t.ActualSellTotalEx:0.#} ex");
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(profit >= 0 ? new Vector4(0.35f, 1f, 0.45f, 1f) : new Vector4(1f, 0.35f, 0.35f, 1f), $"{profit:+0.#;-0.#;0} ex");
+                    ImGui.TableNextColumn();
+                    if (ImGui.SmallButton($"Del##rm_{t.Id}")) removeId = t.Id;
+                }
+                else
+                {
+                    var liveTotal = 0.0;
+                    if (snap != null && snap.UnitPriceExByName.TryGetValue(t.ItemName, out var uEx))
+                    {
+                        liveTotal = uEx * t.Qty;
+                    }
+
+                    var targetHit = liveTotal > 0 && liveTotal >= t.TargetSellTotalEx;
+                    var estProfit = (liveTotal > 0 ? liveTotal : t.TargetSellTotalEx) - t.BuyTotalEx;
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(targetHit ? new Vector4(0.35f, 1f, 0.45f, 1f) : new Vector4(1f, 0.85f, 0.3f, 1f), targetHit ? "TARGET HIT!" : "OPEN");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{t.Qty}x {t.ItemName}");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{t.BuyTotalEx:0.#} ex");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(liveTotal > 0 ? $"{t.TargetSellTotalEx:0.#} / {liveTotal:0.#}" : $"{t.TargetSellTotalEx:0.#} ex");
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(estProfit >= 0 ? new Vector4(0.4f, 1f, 0.5f, 1f) : new Vector4(1f, 0.35f, 0.35f, 1f), $"{estProfit:+0.#;-0.#;0} ex");
+                    ImGui.TableNextColumn();
+                    if (ImGui.SmallButton($"Close##cl_{t.Id}"))
+                    {
+                        closeId = t.Id;
+                        closeAmt = liveTotal > 0 ? liveTotal : t.TargetSellTotalEx;
+                    }
+
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton($"Del##rm_{t.Id}")) removeId = t.Id;
+                }
+            }
+
+            ImGui.EndTable();
+            if (closeId != null) this.flipLedger.CloseTrade(closeId, closeAmt);
+            if (removeId != null) this.flipLedger.RemoveTrade(removeId);
         }
 
         private sealed record CachedRitualOverlayPlan(

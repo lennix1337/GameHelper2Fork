@@ -17,6 +17,13 @@ namespace LootValue
         double MaxVolRate,
         double TotalChange7d);
 
+    public sealed record TradeMetrics(
+        int Qty,
+        double TotalCostEx,
+        double EstProfitEx,
+        double EstGold,
+        double ExPer1kGold);
+
     public sealed record ArbitrageOpportunity(
         string ItemName,
         string Category,
@@ -28,20 +35,30 @@ namespace LootValue
         double VolumeDiv,
         double Trend7dPct,
         long OwnedQty,
-        double OwnedValueEx);
+        double OwnedValueEx,
+        double UnitPriceEx,
+        double UnitPriceDiv,
+        double MakerBidEx,
+        double MakerAskEx,
+        double ExPer1kGold,
+        string BestSellCurrency);
 
     public sealed record ArbitrageSnapshot(
         DateTime UpdatedUtc,
         string League,
         double NinjaExPerDiv,
         double NinjaChaosPerDiv,
-        IReadOnlyList<ArbitrageOpportunity> Opportunities,
+        IReadOnlyList<ArbitrageOpportunity> TriangularOpportunities,
+        IReadOnlyList<ArbitrageOpportunity> MarketMakingOpportunities,
+        IReadOnlyList<ArbitrageOpportunity> SellOptimizerItems,
+        IReadOnlyDictionary<string, double> UnitPriceExByName,
         string? Error);
 
     /// <summary>
-    /// Alva Currency Exchange Arbitrage &amp; Flip Scanner.
-    /// Compares poe.ninja intra-exchange pairs (Div vs Chaos/Ex), cross-market spreads vs poe2scout,
-    /// and 7-day momentum flips weighted by owned Alva stacks.
+    /// Alva Currency Exchange GOD-mode Arbitrage Engine:
+    ///   1. Same-source Triangular spreads (Div &lt;-&gt; Chaos/Ex, zero cross-site lag)
+    ///   2. Passive Market Making candidates scored by Ex/1k Gold efficiency
+    ///   3. Owned Stock Sell Optimizer (best currency to liquidate your Alva stacks)
     /// </summary>
     public static class CurrencyArbitrageEngine
     {
@@ -63,8 +80,25 @@ namespace LootValue
         private static HttpClient CreateClient()
         {
             var c = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
-            c.DefaultRequestHeaders.UserAgent.ParseAdd("GameHelper2-AlvaArbitrage/1.0");
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("GameHelper2-AlvaArbitrage/2.0");
             return c;
+        }
+
+        public static TradeMetrics ComputeTradeMetrics(double unitPriceEx, double spreadPct, double budgetEx)
+        {
+            if (unitPriceEx <= 0 || !double.IsFinite(unitPriceEx))
+            {
+                return new TradeMetrics(1, 0, 0, 250.0, 0);
+            }
+
+            var safeBudget = Math.Max(unitPriceEx, budgetEx);
+            var qty = Math.Max(1, (int)Math.Floor(safeBudget / unitPriceEx));
+            var totalCostEx = qty * unitPriceEx;
+            var estProfitEx = totalCostEx * (Math.Max(0.0, spreadPct) / 100.0);
+            // Approximate PoE2 Alva gold cost for both buy + sell legs (~120 gold per unit per leg, min 250).
+            var estGold = Math.Max(250.0, qty * 120.0 * 2.0);
+            var exPer1kGold = (estProfitEx * 1000.0) / estGold;
+            return new TradeMetrics(qty, totalCostEx, estProfitEx, estGold, exPer1kGold);
         }
 
         public static void RefreshIfNeeded(
@@ -115,6 +149,9 @@ namespace LootValue
                         0,
                         0,
                         Array.Empty<ArbitrageOpportunity>(),
+                        Array.Empty<ArbitrageOpportunity>(),
+                        Array.Empty<ArbitrageOpportunity>(),
+                        new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase),
                         ex.Message);
                 }
                 finally
@@ -158,18 +195,203 @@ namespace LootValue
                 chaosPerDiv = scoutChaosPerDiv;
             }
 
-            var opps = AnalyzeOpportunities(
+            var (tri, maker, sell, priceMap) = AnalyzeAll(
                 allEntries,
                 exPerDiv,
                 chaosPerDiv,
-                scoutFlatChaos,
-                scoutChaosPerDiv,
-                scoutChaosPerEx,
                 ownedInAlva,
                 minVolumeDiv,
                 minSpreadPct);
 
-            return new ArbitrageSnapshot(DateTime.UtcNow, league, exPerDiv, chaosPerDiv, opps, null);
+            return new ArbitrageSnapshot(
+                DateTime.UtcNow,
+                league,
+                exPerDiv,
+                chaosPerDiv,
+                tri,
+                maker,
+                sell,
+                priceMap,
+                null);
+        }
+
+        public static (
+            IReadOnlyList<ArbitrageOpportunity> Triangular,
+            IReadOnlyList<ArbitrageOpportunity> MarketMaking,
+            IReadOnlyList<ArbitrageOpportunity> SellOptimizer,
+            IReadOnlyDictionary<string, double> UnitPriceExByName)
+            AnalyzeAll(
+                IReadOnlyList<ExchangeMarketEntry> ninjaEntries,
+                double ninjaExPerDiv,
+                double ninjaChaosPerDiv,
+                IReadOnlyDictionary<string, long>? ownedInAlva,
+                double minVolumeDiv,
+                double minSpreadPct)
+        {
+            var triangular = new List<ArbitrageOpportunity>();
+            var marketMaking = new List<ArbitrageOpportunity>();
+            var sellOpt = new List<ArbitrageOpportunity>();
+            var unitPrices = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+            if (ninjaEntries == null || ninjaEntries.Count == 0 || ninjaExPerDiv <= 0)
+            {
+                return (triangular, marketMaking, sellOpt, unitPrices);
+            }
+
+            const double refBudgetEx = 500.0;
+            const double makerSpreadPct = 6.0; // -3% bid / +3% ask round-trip.
+
+            foreach (var e in ninjaEntries)
+            {
+                if (e.PrimaryDiv <= 0)
+                {
+                    continue;
+                }
+
+                var unitEx = e.PrimaryDiv * ninjaExPerDiv;
+                unitPrices[e.Name] = unitEx;
+
+                long ownedQty = 0;
+                if (ownedInAlva != null)
+                {
+                    ownedInAlva.TryGetValue(e.Name, out ownedQty);
+                }
+
+                var ownedValEx = ownedQty * unitEx;
+                var bestSellCurrency = "Ex";
+                var triSpreadPct = 0.0;
+                var triBuySide = string.Empty;
+                var triSellSide = string.Empty;
+
+                if (e.MaxVolRate > 0 && !string.IsNullOrEmpty(e.MaxVolCurrency))
+                {
+                    var impliedDivFromAlt = 0.0;
+                    var altLabel = string.Empty;
+                    if (string.Equals(e.MaxVolCurrency, "chaos", StringComparison.OrdinalIgnoreCase) && ninjaChaosPerDiv > 0)
+                    {
+                        impliedDivFromAlt = (1.0 / e.MaxVolRate) / ninjaChaosPerDiv;
+                        altLabel = "Chaos";
+                    }
+                    else if (string.Equals(e.MaxVolCurrency, "exalted", StringComparison.OrdinalIgnoreCase) && ninjaExPerDiv > 0)
+                    {
+                        impliedDivFromAlt = (1.0 / e.MaxVolRate) / ninjaExPerDiv;
+                        altLabel = "Ex";
+                    }
+
+                    if (impliedDivFromAlt > 0)
+                    {
+                        var low = Math.Min(e.PrimaryDiv, impliedDivFromAlt);
+                        var high = Math.Max(e.PrimaryDiv, impliedDivFromAlt);
+                        var spread = ((high - low) / low) * 100.0;
+                        if (spread <= 250.0)
+                        {
+                            var buyAlt = impliedDivFromAlt < e.PrimaryDiv;
+                            triBuySide = buyAlt ? altLabel : "Div";
+                            triSellSide = buyAlt ? "Div" : altLabel;
+                            triSpreadPct = spread;
+                            bestSellCurrency = buyAlt ? "Div" : altLabel;
+                        }
+                    }
+                }
+                else if (unitEx >= ninjaExPerDiv * 0.45)
+                {
+                    bestSellCurrency = "Div";
+                }
+
+                if (ownedQty > 0)
+                {
+                    var sellTag = e.TotalChange7d >= 15.0 ? "SELL PEAK" : $"Sell in {bestSellCurrency}";
+                    var sellMetrics = ComputeTradeMetrics(unitEx, Math.Max(0, triSpreadPct), Math.Max(unitEx, ownedValEx));
+                    sellOpt.Add(new ArbitrageOpportunity(
+                        e.Name,
+                        e.Category,
+                        sellTag,
+                        "Owned",
+                        bestSellCurrency,
+                        triSpreadPct,
+                        (triSpreadPct / 100.0) * ninjaExPerDiv,
+                        e.VolumeDiv,
+                        e.TotalChange7d,
+                        ownedQty,
+                        ownedValEx,
+                        unitEx,
+                        e.PrimaryDiv,
+                        unitEx * 0.97,
+                        unitEx * 1.03,
+                        sellMetrics.ExPer1kGold,
+                        bestSellCurrency));
+                }
+
+                if (e.VolumeDiv < minVolumeDiv)
+                {
+                    continue;
+                }
+
+                // Tab 1: strictly same-source Triangular spreads (zero cross-site lag).
+                if (triSpreadPct >= minSpreadPct && !string.IsNullOrEmpty(triBuySide))
+                {
+                    var tm = ComputeTradeMetrics(unitEx, triSpreadPct, refBudgetEx);
+                    triangular.Add(new ArbitrageOpportunity(
+                        e.Name,
+                        e.Category,
+                        $"{triBuySide} -> {triSellSide}",
+                        triBuySide,
+                        triSellSide,
+                        triSpreadPct,
+                        (triSpreadPct / 100.0) * ninjaExPerDiv,
+                        e.VolumeDiv,
+                        e.TotalChange7d,
+                        ownedQty,
+                        ownedValEx,
+                        unitEx,
+                        e.PrimaryDiv,
+                        unitEx * 0.97,
+                        unitEx * 1.03,
+                        tm.ExPer1kGold,
+                        bestSellCurrency));
+                }
+
+                // Tab 2: Passive Market Making (high liquidity >= 50 div AND high unit value >= 10 ex -> high Ex/1k Gold!).
+                if (e.VolumeDiv >= Math.Max(50.0, minVolumeDiv) && unitEx >= 10.0)
+                {
+                    var mm = ComputeTradeMetrics(unitEx, makerSpreadPct, refBudgetEx);
+                    var bid = unitEx * 0.97;
+                    var ask = unitEx * 1.03;
+                    marketMaking.Add(new ArbitrageOpportunity(
+                        e.Name,
+                        e.Category,
+                        e.TotalChange7d >= 15.0 ? "Maker (Hot)" : "Maker Bid/Ask",
+                        "Bid",
+                        "Ask",
+                        makerSpreadPct,
+                        (makerSpreadPct / 100.0) * ninjaExPerDiv,
+                        e.VolumeDiv,
+                        e.TotalChange7d,
+                        ownedQty,
+                        ownedValEx,
+                        unitEx,
+                        e.PrimaryDiv,
+                        bid,
+                        ask,
+                        mm.ExPer1kGold,
+                        bestSellCurrency));
+                }
+            }
+
+            var triSorted = triangular
+                .OrderByDescending(o => o.ExPer1kGold * Math.Log10(Math.Max(10.0, o.VolumeDiv)))
+                .Take(50)
+                .ToList();
+            var makerSorted = marketMaking
+                .OrderByDescending(o => o.ExPer1kGold * Math.Log10(Math.Max(10.0, o.VolumeDiv)))
+                .Take(80)
+                .ToList();
+            var sellSorted = sellOpt
+                .OrderByDescending(o => o.OwnedValueEx)
+                .Take(50)
+                .ToList();
+
+            return (triSorted, makerSorted, sellSorted, unitPrices);
         }
 
         private static async Task<(List<ExchangeMarketEntry> Entries, double ExPerDiv, double ChaosPerDiv)> FetchCategoryAsync(
@@ -228,154 +450,6 @@ namespace LootValue
             }
 
             return (entries, exPerDiv, chaosPerDiv);
-        }
-
-        public static IReadOnlyList<ArbitrageOpportunity> AnalyzeOpportunities(
-            IReadOnlyList<ExchangeMarketEntry> ninjaEntries,
-            double ninjaExPerDiv,
-            double ninjaChaosPerDiv,
-            IReadOnlyDictionary<string, double> scoutFlatChaos,
-            double scoutChaosPerDiv,
-            double scoutChaosPerEx,
-            IReadOnlyDictionary<string, long>? ownedInAlva,
-            double minVolumeDiv,
-            double minSpreadPct)
-        {
-            var list = new List<ArbitrageOpportunity>();
-            if (ninjaEntries == null || ninjaEntries.Count == 0 || ninjaExPerDiv <= 0)
-            {
-                return list;
-            }
-
-            foreach (var e in ninjaEntries)
-            {
-                if (e.VolumeDiv < minVolumeDiv || e.PrimaryDiv <= 0)
-                {
-                    continue;
-                }
-
-                var ninjaPriceEx = e.PrimaryDiv * ninjaExPerDiv;
-                long ownedQty = 0;
-                if (ownedInAlva != null)
-                {
-                    ownedInAlva.TryGetValue(e.Name, out ownedQty);
-                }
-
-                var ownedValEx = ownedQty * ninjaPriceEx;
-                var bestOppAdded = false;
-
-                // 1) Cross-pair triangular spread inside Alva (Div vs Chaos/Exalted).
-                if (e.MaxVolRate > 0 && !string.IsNullOrEmpty(e.MaxVolCurrency))
-                {
-                    var impliedDivFromAlt = 0.0;
-                    var altLabel = string.Empty;
-                    if (string.Equals(e.MaxVolCurrency, "chaos", StringComparison.OrdinalIgnoreCase) && ninjaChaosPerDiv > 0)
-                    {
-                        impliedDivFromAlt = (1.0 / e.MaxVolRate) / ninjaChaosPerDiv;
-                        altLabel = "Chaos";
-                    }
-                    else if (string.Equals(e.MaxVolCurrency, "exalted", StringComparison.OrdinalIgnoreCase) && ninjaExPerDiv > 0)
-                    {
-                        impliedDivFromAlt = (1.0 / e.MaxVolRate) / ninjaExPerDiv;
-                        altLabel = "Ex";
-                    }
-
-                    if (impliedDivFromAlt > 0)
-                    {
-                        var low = Math.Min(e.PrimaryDiv, impliedDivFromAlt);
-                        var high = Math.Max(e.PrimaryDiv, impliedDivFromAlt);
-                        var spreadPct = ((high - low) / low) * 100.0;
-                        // Filter out absurd thin-book outliers (> 250%).
-                        if (spreadPct >= minSpreadPct && spreadPct <= 250.0)
-                        {
-                            var buyAlt = impliedDivFromAlt < e.PrimaryDiv;
-                            var buySide = buyAlt ? altLabel : "Div";
-                            var sellSide = buyAlt ? "Div" : altLabel;
-                            var profitPerDivEx = (spreadPct / 100.0) * ninjaExPerDiv;
-                            list.Add(new ArbitrageOpportunity(
-                                e.Name,
-                                e.Category,
-                                $"Triangular ({buySide}->{sellSide})",
-                                buySide,
-                                sellSide,
-                                spreadPct,
-                                profitPerDivEx,
-                                e.VolumeDiv,
-                                e.TotalChange7d,
-                                ownedQty,
-                                ownedValEx));
-                            bestOppAdded = true;
-                        }
-                    }
-                }
-
-                // 2) Cross-market spread: poe.ninja vs poe2scout (price_cache.json).
-                if (!bestOppAdded && scoutFlatChaos != null && scoutChaosPerEx > 0)
-                {
-                    var scoutKey = NormalizeKey(e.Name);
-                    if (scoutFlatChaos.TryGetValue(scoutKey, out var scoutChaos) && scoutChaos > 0)
-                    {
-                        var scoutPriceEx = scoutChaos / scoutChaosPerEx;
-                        var low = Math.Min(ninjaPriceEx, scoutPriceEx);
-                        var high = Math.Max(ninjaPriceEx, scoutPriceEx);
-                        var spreadPct = ((high - low) / low) * 100.0;
-                        if (spreadPct >= minSpreadPct && spreadPct <= 200.0)
-                        {
-                            var buyScout = scoutPriceEx < ninjaPriceEx;
-                            var profitPerDivEx = (spreadPct / 100.0) * ninjaExPerDiv;
-                            list.Add(new ArbitrageOpportunity(
-                                e.Name,
-                                e.Category,
-                                buyScout ? "X-Market (Scout->Ninja)" : "X-Market (Ninja->Scout)",
-                                buyScout ? "LowBid" : "Ninja",
-                                buyScout ? "Ninja" : "HighAsk",
-                                spreadPct,
-                                profitPerDivEx,
-                                e.VolumeDiv,
-                                e.TotalChange7d,
-                                ownedQty,
-                                ownedValEx));
-                            bestOppAdded = true;
-                        }
-                    }
-                }
-
-                // 3) Momentum / Hot Flip signal (7d >= +15% with high liquidity).
-                if (!bestOppAdded && e.TotalChange7d >= 15.0 && e.VolumeDiv >= Math.Max(20.0, minVolumeDiv))
-                {
-                    var estSpread = Math.Min(e.TotalChange7d * 0.35, 35.0);
-                    var profitPerDivEx = (estSpread / 100.0) * ninjaExPerDiv;
-                    list.Add(new ArbitrageOpportunity(
-                        e.Name,
-                        e.Category,
-                        ownedQty > 0 ? "SELL/FLIP OWNED" : "Momentum Flip",
-                        "Ex/Div",
-                        "PeakAsk",
-                        estSpread,
-                        profitPerDivEx,
-                        e.VolumeDiv,
-                        e.TotalChange7d,
-                        ownedQty,
-                        ownedValEx));
-                }
-            }
-
-            return list
-                .OrderByDescending(o => o.SpreadPct * Math.Log10(Math.Max(10.0, o.VolumeDiv)))
-                .Take(40)
-                .ToList();
-        }
-
-        private static string NormalizeKey(string name)
-        {
-            Span<char> buf = stackalloc char[name.Length];
-            var n = 0;
-            foreach (var c in name)
-            {
-                if (char.IsLetterOrDigit(c)) buf[n++] = char.ToLowerInvariant(c);
-            }
-
-            return new string(buf[..n]);
         }
     }
 }
