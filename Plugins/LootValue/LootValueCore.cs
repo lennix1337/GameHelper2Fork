@@ -116,6 +116,8 @@ namespace LootValue
         private readonly JewelSocketOptimizer jewelOptimizer = new();
         private IntPtr lastHoveredJewelAddr;
         private JewelHoverAdvice? hoveredJewelAdvice;
+        private IntPtr lastHoveredPobAddr;
+        private MiniPobAdvice? hoveredPobAdvice;
         private DateTime nextMerchantScanUtc = DateTime.MinValue;
         private int lastMerchantSlotCount = -1;
         private MerchantRadarReport? cachedMerchantReport;
@@ -346,6 +348,7 @@ namespace LootValue
             ImGui.Checkbox("Hilda Master Board / Grand Expedition EV Optimizer", ref this.Settings.ShowHildaBoardAdvisor);
             ImGui.Checkbox("63-Notable Jewel Socket & Time-Lost Optimizer", ref this.Settings.ShowJewelSocketOptimizer);
             ImGui.Checkbox("Async Merchant Tab Undercut & Sniper Radar", ref this.Settings.ShowMerchantTabRadar);
+            ImGui.Checkbox("In-Game Mini-PoB Hover Delta (EHP / Caps / Spirit)", ref this.Settings.ShowMiniPobHover);
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
@@ -711,6 +714,12 @@ namespace LootValue
                 {
                     JewelSocketOptimizer.DrawHoverCard(this.hoveredJewelAdvice);
                 }
+            }
+
+            if (this.Settings.ShowMiniPobHover && gameFocused && this.hoveredPobAdvice != null &&
+                this.hoveredJewelAdvice == null && !this.isReforgeOpen)
+            {
+                MiniPobAdvisor.DrawHoverCard(this.hoveredPobAdvice);
             }
 
             if (this.lastFillToastMs > 0 && Environment.TickCount64 - this.lastFillToastMs < 6000)
@@ -2207,6 +2216,26 @@ namespace LootValue
                     else
                     {
                         this.hoveredJewelAdvice = null;
+                    }
+                }
+            }
+
+            if (this.Settings.ShowMiniPobHover)
+            {
+                var pAddr = GetHoveredSlotItemAddress(this.cachedLeftSlots, leftScroll);
+                if (pAddr == IntPtr.Zero) pAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
+                if (pAddr == IntPtr.Zero) pAddr = GetHoveredSlotItemAddress(this.cachedRitualSlots, ritualScroll);
+                if (pAddr != this.lastHoveredPobAddr)
+                {
+                    this.lastHoveredPobAddr = pAddr;
+                    if (pAddr != IntPtr.Zero)
+                    {
+                        var pItem = ReadFreshItem(pAddr);
+                        this.hoveredPobAdvice = pItem != null ? MiniPobAdvisor.Analyze(pItem) : null;
+                    }
+                    else
+                    {
+                        this.hoveredPobAdvice = null;
                     }
                 }
             }

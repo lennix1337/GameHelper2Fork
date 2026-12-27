@@ -142,6 +142,10 @@ namespace PickupHelper
                 this.PluginText.Label("settings.block_panel", "Block pickup while a large panel is open", "PHBlockPanel"),
                 ref this.Settings.BlockWhenLargePanelOpen);
 
+            ImGui.Checkbox(
+                "Pause auto-pickup during danger / post-death loot hazard",
+                ref this.Settings.PauseOnDangerOrPostDeathHazard);
+
             ImGui.SliderInt(
                 this.PluginText.Label("settings.max_distance", "Max pickup distance", "PHMaxDist"),
                 ref this.Settings.MaxPickupDistance, 0, 300);
@@ -265,6 +269,26 @@ namespace PickupHelper
                 Core.States.InGameStateObject.GameUi.IsAnyLargePanelOpen)
             {
                 return false;
+            }
+
+            if (this.Settings.PauseOnDangerOrPostDeathHazard)
+            {
+                var tel = CombatThreatClassifier.CurrentSafeDodgeTelemetry;
+                if (tel.UpdatedMs > 0 &&
+                    Environment.TickCount64 - tel.UpdatedMs <= 250 &&
+                    (tel.HasImmediateDanger || tel.HasPostDeathLootHazard))
+                {
+                    var fg = ImGui.GetForegroundDrawList();
+                    var m = ImGui.GetMousePos();
+                    var msg = tel.HasPostDeathLootHazard ? "LOOT TRAVADO (PÓS-MORTE!)" : "LOOT TRAVADO (PERIGO!)";
+                    var sz = ImGui.CalcTextSize(msg);
+                    var min = new Vector2(m.X + 18f, m.Y - 22f);
+                    var max = min + new Vector2(sz.X + 10f, sz.Y + 4f);
+                    fg.AddRectFilled(min, max, 0xE0140A0Au, 3f);
+                    fg.AddRect(min, max, 0xFF3333FFu, 3f, ImDrawFlags.RoundCornersAll, 1.4f);
+                    fg.AddText(new Vector2(min.X + 5f, min.Y + 2f), 0xFF5555FFu, msg);
+                    return false;
+                }
             }
 
             if (this.Settings.MaxPickupDistance > 0 && info.Distance > this.Settings.MaxPickupDistance)

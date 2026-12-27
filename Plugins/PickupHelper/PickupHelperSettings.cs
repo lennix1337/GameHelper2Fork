@@ -37,6 +37,12 @@ namespace PickupHelper
         public bool BlockWhenLargePanelOpen = true;
 
         /// <summary>
+        ///     Gets or sets whether auto-pickup pauses whenever WorldDrawing reports immediate danger
+        ///     or an active post-death hazard covering nearby loot.
+        /// </summary>
+        public bool PauseOnDangerOrPostDeathHazard = true;
+
+        /// <summary>
         ///     Gets or sets the minimum grid distance from the player within which items are
         ///     eligible for pickup. Items farther than <see cref="MaxPickupDistance" /> are ignored.
         /// </summary>

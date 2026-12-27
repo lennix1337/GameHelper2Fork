@@ -72,6 +72,9 @@ namespace LootValue
         /// <summary>Scan open Stash/Merchant tabs for sniper/underpriced risks, stale overpriced items, and top sellable picks.</summary>
         public bool ShowMerchantTabRadar = true;
 
+        /// <summary>Show live In-Game Mini-PoB delta card (EHP, resist caps, Spirit, Skill Levels) when hovering gear.</summary>
+        public bool ShowMiniPobHover = true;
+
         /// <summary>Highlight valuable Expedition Logbooks (boss / faction / juice score) on ground and in stash.</summary>
         public bool HighlightGoodLogbooks = true;
 

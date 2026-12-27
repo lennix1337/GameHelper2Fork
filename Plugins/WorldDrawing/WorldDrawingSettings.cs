@@ -143,6 +143,11 @@ namespace WorldDrawing
         public int UltraInstinctBurstVk = 0x52; // R
 
         /// <summary>
+        ///     Record a zero-alloc 300-frame (~5s) HP/ES/Boss-Skill/Debuff replay buffer with auto-freeze on big hits/death (F10).
+        /// </summary>
+        public bool EnableCombatHitLab = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

@@ -45,6 +45,7 @@ namespace WorldDrawing
         private readonly ClassTacticalOverlay classOverlay = new();
         private readonly PinnacleBossCoach pinnacleCoach = new();
         private readonly UltraInstinctController ultraInstinct = new();
+        private readonly CombatHitLab hitLab = new();
         private ConquerorsSiegeOverlay? conquerorsOverlay;
         private bool mapPreloadScanned;
         private string mapPreloadBanner = string.Empty;
@@ -78,6 +79,15 @@ namespace WorldDrawing
             ImGui.Checkbox("Show Pinnacle & Warlord Boss Script Coach", ref this.Settings.ShowPinnacleBossCoach);
             ImGui.Separator();
             ImGui.Checkbox("Ultra-Instinct Auto-Steer Dodge + Burst Sync (!ReadOnlyMode)", ref this.Settings.EnableUltraInstinct);
+            ImGui.Checkbox("Boss Hit-Lab 60Hz Replay Buffer (F10)", ref this.Settings.EnableCombatHitLab);
+            if (this.Settings.EnableCombatHitLab)
+            {
+                ImGui.SameLine();
+                if (ImGui.SmallButton("Abrir Hit-Lab (F10)##OpenHL"))
+                {
+                    this.hitLab.ToggleWindowWithCapture();
+                }
+            }
             if (this.Settings.EnableUltraInstinct)
             {
                 ImGui.Checkbox("Auto-Steer Dodge toward SafeSpot (Space)", ref this.Settings.AutoSteerDodge);
@@ -124,6 +134,16 @@ namespace WorldDrawing
                 this.conquerorsOverlay.UpdateContext(inGame.CurrentAreaInstance, world);
                 this.conquerorsOverlay.DrawToastIfActive();
                 this.conquerorsOverlay.DrawWarTableHud(world, this.Settings);
+            }
+
+            if (this.Settings.EnableCombatHitLab)
+            {
+                if (ClickableTransparentOverlay.Win32.Utils.IsKeyPressedAndNotTimeout(ClickableTransparentOverlay.Win32.VK.F10, 350))
+                {
+                    this.hitLab.ToggleWindowWithCapture();
+                }
+
+                this.hitLab.DrawWindow();
             }
 
             if (world.AreaDetails.IsHideout || world.AreaDetails.IsTown ||
@@ -724,6 +744,21 @@ namespace WorldDrawing
 
             this.ultraInstinct.DrawFlash(draw, playerScreen);
 
+            if (this.Settings.EnableCombatHitLab)
+            {
+                area.Player.TryGetComponent<Life>(out var plLife);
+                area.Player.TryGetComponent<Buffs>(out var plBuffs);
+                var bossSkill = string.Empty;
+                if (pinnacleTarget != null && pinnacleTarget.TryGetComponent<Actor>(out var pbAct))
+                {
+                    bossSkill = !string.IsNullOrWhiteSpace(pbAct.ActionSkillName)
+                        ? pbAct.ActionSkillName
+                        : pbAct.Animation.ToString();
+                }
+
+                this.hitLab.RecordFrame(nowMs, plLife, plBuffs, this.activeDangerZones.Count, immediateDanger, bossSkill);
+            }
+
             if (this.projectileTracks.Count > this.seenIds.Count + 64)
             {
                 this.staleScratch.Clear();
@@ -1073,6 +1108,7 @@ namespace WorldDrawing
             this.tacticalHud.Reset();
             this.pinnacleCoach.Reset();
             this.ultraInstinct.Reset();
+            this.hitLab.Reset();
             CombatThreatClassifier.UpdateSafeDodgeTelemetry(default);
         }
     }
