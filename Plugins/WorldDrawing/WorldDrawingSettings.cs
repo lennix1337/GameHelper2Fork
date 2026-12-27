@@ -130,7 +130,7 @@ namespace WorldDrawing
         /// <summary>
         ///     Automatically steer Dodge Roll toward the 24-dir walkable SafeSpot on imminent danger and restore cursor.
         /// </summary>
-        public bool AutoSteerDodge = true;
+        public bool AutoSteerDodge = false;
 
         /// <summary>
         ///     Automatically trigger Burst/Warcry key when a nearby Unique/Pinnacle boss enters Stun/Freeze/Electrocute/Armour Break.

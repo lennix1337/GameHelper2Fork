@@ -120,13 +120,21 @@ namespace WorldDrawing
                 return;
             }
 
+            var winArea = Core.Process.WindowArea;
+            if (safeSpotScreen.X < 48f ||
+                safeSpotScreen.X > winArea.Width - 48f ||
+                safeSpotScreen.Y < 48f ||
+                safeSpotScreen.Y > winArea.Height - 130f)
+            {
+                return;
+            }
+
             if (Interlocked.CompareExchange(ref this.inputInFlight, 1, 0) != 0)
             {
                 return;
             }
 
             this.lastDodgeMs = nowMs;
-            var winArea = Core.Process.WindowArea;
             var targetX = winArea.Left + (int)MathF.Round(safeSpotScreen.X);
             var targetY = winArea.Top + (int)MathF.Round(safeSpotScreen.Y);
             var dodgeVk = settings.UltraInstinctDodgeVk > 0 ? settings.UltraInstinctDodgeVk : 0x20;

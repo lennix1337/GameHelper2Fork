@@ -95,7 +95,7 @@ namespace GameHelper.Utils
         {
             "Volatile", "OnDeath", "AfterDeath", "BloodGlobule", "DetonateDead",
             "CorpseExplosion", "DelayedBlast", "Bearers", "DrowningOrb",
-            "BossMeteor", "MeteorSlam", "Arbiter", "Xesht", "Zarokh", "Sevira",
+            "BossMeteor", "MeteorSlam",
         };
 
         private static readonly string[] SiegeRangedKeywords =

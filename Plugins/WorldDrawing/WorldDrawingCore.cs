@@ -40,6 +40,7 @@ namespace WorldDrawing
         private readonly List<(Vector2 GridPos, float Radius, float TimeLeft)> activePostDeathHazards = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
         private readonly List<(Vector2 GridPos, float Radius, string Reason, string Detail)> lethalDodgeZones = new();
+        private readonly List<Vector2> nearbyHostileMonsters = new();
         private readonly HashSet<uint> seenIds = new();
         private readonly List<uint> staleScratch = new();
         private readonly CombatTacticalHud tacticalHud = new();
@@ -233,6 +234,7 @@ namespace WorldDrawing
             this.seenIds.Clear();
             this.activeDangerZones.Clear();
             this.lethalDodgeZones.Clear();
+            this.nearbyHostileMonsters.Clear();
             this.activePostDeathHazards.Clear();
             this.recentLootPositions.Clear();
 
@@ -367,10 +369,6 @@ namespace WorldDrawing
                         {
                             this.lethalDodgeZones.Add((entityGrid, Math.Min(hazardRadiusGrid, trigR), $"ONE-SHOT {datLeft:0.1}s", path));
                         }
-                        else if (datLeft < 0f && ageSec >= 0.45f && ageSec <= 4.0f)
-                        {
-                            this.lethalDodgeZones.Add((entityGrid, Math.Min(10f, trigR), "VOLATILE", path));
-                        }
                     }
 
                     if (entityScreen != Vector2.Zero)
@@ -495,6 +493,15 @@ namespace WorldDrawing
                     continue;
                 }
 
+                if (entity.EntityType == EntityTypes.Monster &&
+                    entity.EntityState != EntityStates.MonsterFriendly &&
+                    entity.EntityState != EntityStates.PinnacleBossHidden &&
+                    distSq <= 45f * 45f &&
+                    entity.TryGetComponent<Life>(out var hostLife) && hostLife.IsAlive)
+                {
+                    this.nearbyHostileMonsters.Add(entityGrid);
+                }
+
                 if (!this.Settings.ShowThreatTelegraphs)
                 {
                     continue;
@@ -589,8 +596,7 @@ namespace WorldDrawing
                             }
 
                             this.activeDangerZones.Add((targetGrid, aimRadiusGrid));
-                            var skillIsLethal = string.IsNullOrWhiteSpace(actor.ActionSkillName) ||
-                                                CombatThreatClassifier.IsLethalBossSkillName(actor.ActionSkillName);
+                            var skillIsLethal = CombatThreatClassifier.IsLethalBossSkillName(actor.ActionSkillName);
                             if (this.Settings.UltraInstinctDodgeOnUniqueBoss && isBoss && isHeavy &&
                                 actor.IsActionActive && skillIsLethal &&
                                 castElapsedSec >= Math.Clamp(this.Settings.UltraInstinctMinCastSec, 0.1f, 1.5f))
@@ -664,8 +670,7 @@ namespace WorldDrawing
 
                         var midDangerGrid = (entityGrid + (endWorld / worldToGrid)) * 0.5f;
                         this.activeDangerZones.Add((midDangerGrid, 14f));
-                        var coneSkillIsLethal = string.IsNullOrWhiteSpace(actor.ActionSkillName) ||
-                                                CombatThreatClassifier.IsLethalBossSkillName(actor.ActionSkillName);
+                        var coneSkillIsLethal = CombatThreatClassifier.IsLethalBossSkillName(actor.ActionSkillName);
                         if (this.Settings.UltraInstinctDodgeOnUniqueBoss && isBoss && isHeavy &&
                             actor.IsActionActive && coneSkillIsLethal &&
                             castElapsedSec >= Math.Clamp(this.Settings.UltraInstinctMinCastSec, 0.1f, 1.5f) + 0.1f &&
@@ -833,7 +838,7 @@ namespace WorldDrawing
 
             if ((immediateDanger && this.Settings.ShowSafeSpotSuggestion) || lethalDanger)
             {
-                var safeGrid = FindBestSafeSpot(area, playerGrid, this.activeDangerZones);
+                var safeGrid = FindBestSafeSpot(area, playerGrid, this.activeDangerZones, this.nearbyHostileMonsters);
                 if (safeGrid.HasValue)
                 {
                     bestSafeGrid = safeGrid.Value;
@@ -996,6 +1001,7 @@ namespace WorldDrawing
         private static bool IsHazardEntity(Entity entity, string path, uint playerId)
         {
             if (entity.Id == playerId ||
+                entity.EntityType == EntityTypes.Monster ||
                 entity.EntityState == EntityStates.MonsterFriendly ||
                 CombatThreatClassifier.IsPlayerOrAllyEffectPath(path))
             {
@@ -1003,6 +1009,15 @@ namespace WorldDrawing
             }
 
             if (entity.TryGetComponent<Positioned>(out var hzPos) && hzPos.IsFriendly)
+            {
+                return false;
+            }
+
+            if (!entity.TryGetComponent<DiesAfterTime>(out var dat) ||
+                !dat.HasValidTimer ||
+                dat.TimeLeft <= 0.05f ||
+                dat.TotalTime <= 0.1f ||
+                dat.TotalTime > 8.0f)
             {
                 return false;
             }
@@ -1031,12 +1046,13 @@ namespace WorldDrawing
         private static Vector2? FindBestSafeSpot(
             AreaInstance area,
             Vector2 playerGrid,
-            List<(Vector2 GridPos, float Radius)> dangerZones)
+            List<(Vector2 GridPos, float Radius)> dangerZones,
+            List<Vector2> hostileMonsters)
         {
             ReadOnlySpan<float> rings = stackalloc float[] { 18f, 28f };
             const int directions = 24;
             Vector2? best = null;
-            var bestScore = -1f;
+            var bestScore = 0f;
             var walkable = area.GridWalkableData;
             var bytesPerRow = area.TerrainMetadata.BytesPerRow;
 
@@ -1062,7 +1078,22 @@ namespace WorldDrawing
                         }
                     }
 
-                    var score = minClearance - distancePenalty;
+                    if (minClearance <= 2.0f)
+                    {
+                        continue;
+                    }
+
+                    var monsterPenalty = 0f;
+                    foreach (var m in hostileMonsters)
+                    {
+                        var md = Vector2.Distance(candidate, m);
+                        if (md < 10f)
+                        {
+                            monsterPenalty += (10f - md) * 1.5f;
+                        }
+                    }
+
+                    var score = minClearance - distancePenalty - monsterPenalty;
                     if (score > bestScore)
                     {
                         bestScore = score;
@@ -1280,6 +1311,7 @@ namespace WorldDrawing
             this.activePostDeathHazards.Clear();
             this.activeDangerZones.Clear();
             this.lethalDodgeZones.Clear();
+            this.nearbyHostileMonsters.Clear();
             this.mapPreloadScanned = false;
             this.mapPreloadBanner = string.Empty;
             this.mapPreloadBannerUntilMs = 0;
