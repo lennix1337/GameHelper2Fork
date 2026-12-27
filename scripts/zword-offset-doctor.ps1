@@ -160,6 +160,20 @@ foreach ($fn in $slotFuncs) {
 Add-Check 'CurrencyExchangeSlot' 'ClaimableAmountA' '0x398' $slotA
 Add-Check 'CurrencyExchangeSlot' 'ClaimableAmountB' '0x39c' $slotB
 
+# 5. AtlasMapNode (Status = 0x357, SanctifyFlag = 0x35D)
+$atlasFuncs = Find-AnchorFunc -Query 'AtlasMapNodeSanctifyOverlay' -MustContainText 'Art/2DArt/UIImages/InGame/AtlasScreen/AtlasMapNodeSanctifyOverlay'
+$atlasStatus = ''; $atlasSanctify = ''
+foreach ($fn in $atlasFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if ($code -match 'pad_0\[(0x[0-9a-fA-F]+)\];\s*uint8_t\s+field_357;\s*uint8_t\s+pad_358\[5\];\s*uint8_t\s+field_([0-9a-fA-F]+);') {
+        $atlasStatus = $Matches[1]
+        $atlasSanctify = '0x' + $Matches[2]
+        break
+    }
+}
+Add-Check 'AtlasMapNode' 'RawStatus'    '0x357' $atlasStatus
+Add-Check 'AtlasMapNode' 'SanctifyFlag' '0x35d' $atlasSanctify
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 

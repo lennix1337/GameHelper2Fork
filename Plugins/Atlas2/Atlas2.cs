@@ -87,6 +87,9 @@
             public bool Drawable;
             public bool IsPlayerHideout;
             public string HideoutReward;    // empty until the game has rendered the hideout node
+            public bool IsSanctified;
+            public bool IsCorrupted;
+            public bool IsCleansed;
         }
         private readonly List<NodeData> nodeCache = new();
         private int cacheFrameCounter = int.MaxValue;   // force refresh on first frame
@@ -246,6 +249,14 @@
                 ColorSwatch("##AtlasGraphLineColor", ref Settings.AtlasGraphLineColor);
                 ImGui.SliderFloat("Graph X-Offset", ref Settings.AtlasGraphOffsetX, -200f, 200f);
                 ImGui.SliderFloat("Graph Y-Offset", ref Settings.AtlasGraphOffsetY, -200f, 200f);
+            }
+
+            if (ImGui.TreeNode("Atlas 1.0 Fog X-Ray"))
+            {
+                ImGui.Checkbox("Reveal Sanctified / Unique / Lineage / Citadel in fog", ref Settings.ShowFogXRay);
+                if (Settings.ShowFogXRay)
+                    ImGui.SliderInt("Fog X-Ray Max Hops", ref Settings.FogXRayMaxHops, 4, 40);
+                ImGui.TreePop();
             }
 
             if (ImGui.TreeNode("Uncharted Waters"))
@@ -512,6 +523,10 @@
                 var routeLabels = new Dictionary<(StdTuple2D<int> Start, StdTuple2D<int> FirstHop),
                     List<(string Text, uint Color)>>();
 
+                int xraySanctified = 0;
+                int xrayUniqueLineage = 0;
+                int xrayBossExile = 0;
+                float xrayPulse = 0.65f + (0.35f * MathF.Sin(Environment.TickCount64 / 220f));
                 foreach (var nd in nodeCache)
                 {
                     var mapName = nd.MapName;
@@ -535,6 +550,15 @@
                     bool routeTarget = false;
                     uint routeColor = 0;
                     int maxHops = 0;
+                    string xrayTag = null;
+                    uint xrayColor = 0;
+                    if (Settings.ShowFogXRay && !completed && TryGetFogXRayTag(nd, out xrayTag, out xrayColor))
+                    {
+                        if (nd.IsSanctified) xraySanctified++;
+                        else if (xrayTag == "BOSS/EXILE") xrayBossExile++;
+                        else xrayUniqueLineage++;
+                    }
+
                     var routeCategory = Settings.MapGroups.FirstOrDefault(category => category.DrawPath && !completed
                         && MatchesCategory(category, nd, mapName, doSearch, matchesSearch));
                     if (routeCategory != null)
@@ -542,6 +566,12 @@
                         routeTarget = true;
                         routeColor = ImGuiHelper.Color(MostColorfulColor(routeCategory.FontColor, routeCategory.BackgroundColor));
                         maxHops = routeCategory.MaxHops;
+                    }
+                    else if (xrayTag != null)
+                    {
+                        routeTarget = true;
+                        routeColor = xrayColor;
+                        maxHops = Settings.FogXRayMaxHops;
                     }
 
                     if (Settings.HideCompletedMaps && completed)
@@ -649,6 +679,20 @@
                     drawList.AddRectFilled(bgPos, bgPos + bgSize, ImGuiHelper.Color(backgroundColor), rounding);
                     drawList.AddText(drawPosition, ImGuiHelper.Color(fontColor), mapName);
 
+                    if (xrayTag != null)
+                    {
+                        uint pulseAlpha = (uint)Math.Clamp(xrayPulse * 255f, 120f, 255f) << 24;
+                        uint pulseCol = (xrayColor & 0x00FFFFFFu) | pulseAlpha;
+                        drawList.AddRect(bgPos - new Vector2(2f, 2f), bgPos + bgSize + new Vector2(2f, 2f),
+                            pulseCol, rounding, ImDrawFlags.RoundCornersAll, MathF.Max(1.8f, uiScale * 2.2f));
+                        var tagSize = ImGui.CalcTextSize(xrayTag);
+                        var tagPos = new Vector2(drawPosition.X + (textSize.X - tagSize.X) * 0.5f, bgPos.Y - tagSize.Y - (3f * uiScale));
+                        var tagPad = new Vector2(4f, 1f) * uiScale;
+                        drawList.AddRectFilled(tagPos - tagPad, tagPos + tagSize + tagPad, 0xE6000000u, 3f * uiScale);
+                        drawList.AddRect(tagPos - tagPad, tagPos + tagSize + tagPad, pulseCol, 3f * uiScale, ImDrawFlags.RoundCornersAll, 1f);
+                        drawList.AddText(tagPos, pulseCol, xrayTag);
+                    }
+
                     if (Settings.ShowNodeIndex)
                     {
                         var indexText = nd.Index.ToString(CultureInfo.InvariantCulture);
@@ -741,6 +785,18 @@
                     }
                 }
 
+                if (Settings.ShowFogXRay && (xraySanctified > 0 || xrayUniqueLineage > 0 || xrayBossExile > 0))
+                {
+                    var summary = $"Atlas X-Ray: {xraySanctified} Sanctified | {xrayUniqueLineage} Unique/Lineage | {xrayBossExile} Boss/Exile";
+                    var sumSize = ImGui.CalcTextSize(summary);
+                    var sumPos = new Vector2(panelRect.X + (panelRect.Width - sumSize.X) * 0.5f, panelRect.Y + 12f);
+                    var sumPad = new Vector2(8f, 4f);
+                    drawList.ChannelsSetCurrent(ChannelLabels);
+                    drawList.AddRectFilled(sumPos - sumPad, sumPos + sumSize + sumPad, 0xDC081018u, 4f);
+                    drawList.AddRect(sumPos - sumPad, sumPos + sumSize + sumPad, 0xFF33EEFFu, 4f, ImDrawFlags.RoundCornersAll, 1.5f);
+                    drawList.AddText(sumPos, 0xFF33EEFFu, summary);
+                }
+
                 if (ritualLineMode && Settings.ShowRitualPlanner)
                     DrawPlannerOverlay(drawList, ImGui.GetIO().DisplaySize * 0.5f, uiScale);
 
@@ -753,6 +809,56 @@
         // Rebuild the per-node static-data cache (map id / biome / state / content names). This is
         // the expensive pass (pointer chains + wide-string reads per node), so it runs only on an
         // interval — not every frame. Positions are NOT cached here; they're read live each frame.
+        private static bool TryGetFogXRayTag(NodeData nd, out string tag, out uint color)
+        {
+            if (nd.IsSanctified)
+            {
+                tag = "SANCTIFIED";
+                color = 0xFF33EEFFu;
+                return true;
+            }
+
+            if (nd.Tags != null)
+            {
+                foreach (var t in nd.Tags)
+                {
+                    if (string.Equals(t, "lineage", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(t, "arbiter", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "LINEAGE/ARBITER";
+                        color = 0xFFFF55FFu;
+                        return true;
+                    }
+                }
+            }
+
+            if (string.Equals(nd.Type, "unique", StringComparison.OrdinalIgnoreCase))
+            {
+                tag = "UNIQUE";
+                color = 0xFF33AAFFu;
+                return true;
+            }
+
+            if (nd.ContentDisplay != null)
+            {
+                foreach (var c in nd.ContentDisplay)
+                {
+                    if (c.Contains("Deadly", StringComparison.OrdinalIgnoreCase) ||
+                        c.Contains("Citadel", StringComparison.OrdinalIgnoreCase) ||
+                        c.Contains("Rogue Exile", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tag = "BOSS/EXILE";
+                        color = 0xFF44FF66u;
+                        return true;
+                    }
+                }
+            }
+
+            tag = null;
+            color = 0;
+            return false;
+        }
+
         private void RefreshNodeCache(UiElementBase atlasUi, int atlasCount)
         {
             nodeCache.Clear();
@@ -803,6 +909,9 @@
                     Drawable = drawable,
                     IsPlayerHideout = map.IsPlayerHideout,
                     HideoutReward = map.PlayerHideout?.Reward ?? string.Empty,
+                    IsSanctified = map.IsSanctified,
+                    IsCorrupted = map.IsCorrupted,
+                    IsCleansed = map.IsCleansed,
                 });
             }
             cachedAtlasCount = atlasCount;

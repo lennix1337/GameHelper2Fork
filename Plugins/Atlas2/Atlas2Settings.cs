@@ -71,6 +71,8 @@ namespace Atlas2
         public float UnchartedLeylineThickness = 10f;
         public bool ShowShipsInFog = false;
         public float ShipIconSize = 46f;
+        public bool ShowFogXRay = true;
+        public int FogXRayMaxHops = 18;
         public bool ShowRitualPrediction = false;
         public bool LogRitualRolls = false;
         public bool ShowRitualPlanner = true;

@@ -29,7 +29,10 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
             IReadOnlyList<uint> contentTokens,
             IReadOnlyList<uint> badgeContentIds,
             IReadOnlyList<StdTuple2D<int>> connectedGridPositions,
-            AtlasPlayerHideout? playerHideout)
+            AtlasPlayerHideout? playerHideout,
+            bool isSanctified = false,
+            bool isCorrupted = false,
+            bool isCleansed = false)
         {
             this.Index = index;
             this.Address = address;
@@ -48,6 +51,9 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
                 .Select(token => KnownEffects.GetValueOrDefault(token & 0xFFFFu)).OfType<AtlasMapNodeEffect>().ToList());
             this.ConnectedGridPositions = new ReadOnlyCollection<StdTuple2D<int>>(new List<StdTuple2D<int>>(connectedGridPositions));
             this.PlayerHideout = playerHideout;
+            this.IsSanctified = isSanctified;
+            this.IsCorrupted = isCorrupted;
+            this.IsCleansed = isCleansed;
         }
 
         /// <summary>
@@ -151,6 +157,15 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
 
         /// <summary>Gets a value indicating whether this node is another player's hideout.</summary>
         public bool IsPlayerHideout => AtlasPlayerHideout.IsPlayerHideoutId(this.MapId);
+
+        /// <summary>Gets whether this node carries the Sanctified influence overlay (status &amp; 0x04, !(status &amp; 0x08), +0x35D != 0).</summary>
+        public bool IsSanctified { get; }
+
+        /// <summary>Gets whether this node carries the Corrupted influence overlay (status &amp; 0x04, !(status &amp; 0x08), +0x35D == 0).</summary>
+        public bool IsCorrupted { get; }
+
+        /// <summary>Gets whether this node is marked Cleansed (status &amp; 0x08).</summary>
+        public bool IsCleansed { get; }
 
         /// <summary>
         ///     Gets the reward details of another player's hideout, or null when this is not one or the

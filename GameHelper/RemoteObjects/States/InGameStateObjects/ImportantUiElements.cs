@@ -66,6 +66,7 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
 
         // Low nibble: 1 or 2 = accessible, 3 = completed.
         private const int AtlasNodeStateOffset = 0x357;
+        private const int AtlasNodeSanctifyOffset = 0x35D;
         private const int AtlasNodeStateCompleted = 3;
 
         // The Endgame canvas nests the node container, so the node class is found by scanning the
@@ -946,6 +947,12 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
             var contentTokens = ReadAtlasContentTokens(nodeAddr);
             MergePersistentAtlasBadgeContent(nodeAddr, mapId, contentNames, badgeContentIds);
 
+            reader.TryReadMemory<byte>(nodeAddr + AtlasNodeSanctifyOffset, out var sanctifyFlag);
+            var hasInfluence = (status & 0x04) != 0;
+            var isCleansed = (status & 0x08) != 0;
+            var isSanctified = hasInfluence && !isCleansed && sanctifyFlag != 0;
+            var isCorrupted = hasInfluence && !isCleansed && sanctifyFlag == 0;
+
             return new AtlasMapNode(
                 index,
                 nodeAddr,
@@ -959,7 +966,10 @@ namespace GameHelper.RemoteObjects.States.InGameStateObjects
                 contentTokens,
                 badgeContentIds,
                 connections.TryGetValue(gridPosition, out var connected) ? connected : [],
-                this.ReadAtlasPlayerHideout(nodeAddr, mapId, gridPosition));
+                this.ReadAtlasPlayerHideout(nodeAddr, mapId, gridPosition),
+                isSanctified,
+                isCorrupted,
+                isCleansed);
         }
 
         private static string BuildAtlasNodeLayoutReport(AtlasMapNode map)
