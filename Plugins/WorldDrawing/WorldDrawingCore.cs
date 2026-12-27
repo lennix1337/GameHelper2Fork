@@ -378,18 +378,31 @@ namespace WorldDrawing
 
                     if (!drewExactAim && isHeavy && dist <= 60f)
                     {
-                        var dirWorld = vel.LengthSquared() > 900f
-                            ? Vector2.Normalize(vel)
-                            : (playerWorld - entityWorld);
-                        if (dirWorld.LengthSquared() > 1f)
+                        Positioned? monPos = null;
+                        entity.TryGetComponent<Positioned>(out monPos);
+
+                        Vector2 dirWorld;
+                        if (monPos != null && monPos.Rotation != 0f && monPos.FacingDirection.LengthSquared() > 0.5f)
                         {
-                            dirWorld = Vector2.Normalize(dirWorld);
+                            dirWorld = monPos.FacingDirection;
+                        }
+                        else if (vel.LengthSquared() > 900f)
+                        {
+                            dirWorld = Vector2.Normalize(vel);
+                        }
+                        else
+                        {
+                            dirWorld = playerWorld - entityWorld;
+                            if (dirWorld.LengthSquared() > 1f)
+                            {
+                                dirWorld = Vector2.Normalize(dirWorld);
+                            }
                         }
 
                         var perpWorld = new Vector2(-dirWorld.Y, dirWorld.X);
                         var reachWorld = Math.Max(30f * worldToGrid, dist * worldToGrid * 0.95f);
                         var endWorld = entityWorld + (dirWorld * reachWorld);
-                        var halfWidth = 11f * worldToGrid;
+                        var halfWidth = Math.Max(11f, (monPos?.EntitySize ?? 0) * 2.2f) * worldToGrid;
 
                         var leftEnd = world.WorldToScreen(
                             new StdTuple3D<float> { X = endWorld.X + (perpWorld.X * halfWidth), Y = endWorld.Y + (perpWorld.Y * halfWidth), Z = 0f },
@@ -400,11 +413,27 @@ namespace WorldDrawing
 
                         if (entityScreen != Vector2.Zero && leftEnd != Vector2.Zero && rightEnd != Vector2.Zero)
                         {
+                            var coneLabel = !string.IsNullOrWhiteSpace(actor.ActionSkillName)
+                                ? actor.ActionSkillName.Replace("_", " ", StringComparison.Ordinal).Trim().ToUpperInvariant()
+                                : actor.Animation.ToString();
+                            if (coneLabel.Length > 18) coneLabel = coneLabel[..18].TrimEnd();
                             draw.AddTriangleFilled(entityScreen, leftEnd, rightEnd, 0x420000FFu);
                             draw.AddLine(entityScreen, leftEnd, 0xEE3333FFu, 2.2f);
                             draw.AddLine(entityScreen, rightEnd, 0xEE3333FFu, 2.2f);
                             draw.AddLine(leftEnd, rightEnd, 0xEE3333FFu, 1.8f);
-                            draw.AddText(entityScreen - new Vector2(36f, 34f), 0xFF4444FFu, $"!{actor.Animation}");
+                            draw.AddText(entityScreen - new Vector2(36f, 34f), 0xFF4444FFu, $"!{coneLabel}");
+                        }
+
+                        if (isBoss && dist <= 75f && monPos != null && monPos.EntitySize > 0 && entityScreen != Vector2.Zero)
+                        {
+                            var bossEdge = world.WorldToScreen(
+                                new StdTuple3D<float> { X = entityWorld.X + (monPos.EntitySize * worldToGrid), Y = entityWorld.Y, Z = 0f },
+                                playerHeight);
+                            var bossPxR = bossEdge != Vector2.Zero
+                                ? Math.Clamp(Vector2.Distance(entityScreen, bossEdge), 14f, 160f)
+                                : 28f;
+                            draw.AddCircleFilled(entityScreen, bossPxR, 0x220000FFu, 24);
+                            draw.AddCircle(entityScreen, bossPxR, 0xCC3333FFu, 24, 1.8f);
                         }
 
                         var midDangerGrid = (entityGrid + (endWorld / worldToGrid)) * 0.5f;

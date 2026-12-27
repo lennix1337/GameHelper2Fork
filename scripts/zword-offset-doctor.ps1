@@ -380,6 +380,19 @@ foreach ($fn in $chestFuncs) {
 }
 Add-Check 'Chest' 'ChestDatRowPtr' '0x10' $chestRow
 
+# 15. Positioned (EntitySize = 0x1f8, Rotation = 0x454)
+$posSizeOff = ''; $posRotOff = ''
+$posSizeCode = (zword decompile $ExePath 0x1423c1200 --text) -join "`n"
+if ($posSizeCode -match '\+\s*0x98\)\s*\+\s*(0x[0-9a-fA-F]+)\)') {
+    $posSizeOff = $Matches[1]
+}
+$posRotCode = (zword decompile $ExePath 0x1423bdf70 --text) -join "`n"
+if ($posRotCode -match '\+\s*0x98\)\s*\+\s*(0x[0-9a-fA-F]+)\)') {
+    $posRotOff = $Matches[1]
+}
+Add-Check 'Positioned' 'EntitySize' '0x1f8' $posSizeOff
+Add-Check 'Positioned' 'Rotation'   '0x454' $posRotOff
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 
