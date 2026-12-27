@@ -344,6 +344,42 @@ Add-Check 'Mods'    'ItemLevel'            '0x240' $ilvlOff
 Add-Check 'Mods'    'UnidentifiedItemTier' '0x248' $tierOff
 Add-Check 'Quality' 'ItemQuality'          '0x18'  $qualOff
 
+# 12. PlayerGold (GameRefPtr = 0x498, EconomyPtr = 0x1b0, GoldOffset = 0x3cd8)
+$goldGameRef = ''; $goldEcon = ''; $goldOff = ''
+$goldCode = (zword decompile $ExePath 0x141bbb0a0 --text) -join "`n"
+if ($goldCode -match 'v6\s*\+\s*0x[0-9a-fA-F]+\s*/\*\s*(0x[0-9a-fA-F]+)\s+bytes\s*\*/') {
+    $goldGameRef = $Matches[1]
+}
+if ($goldCode -match 'v7\[(0x[0-9a-fA-F]+)\]\s*\+\s*(0x[0-9a-fA-F]+)\)') {
+    $goldEcon = '0x{0:x}' -f ([Convert]::ToInt32($Matches[1], 16) * 8)
+    $goldOff = $Matches[2]
+}
+Add-Check 'PlayerGold' 'GameRefPtr' '0x498'  $goldGameRef
+Add-Check 'PlayerGold' 'EconomyPtr' '0x1b0'  $goldEcon
+Add-Check 'PlayerGold' 'GoldOffset' '0x3cd8' $goldOff
+
+# 13. ActionWrapper Skill (ActiveSkillPtr = 0xf8, ActionSkillId = 0x120)
+$awSkillPtr = ''; $awSkillId = ''
+$awCode = (zword decompile $ExePath 0x1401b3c60 --text) -join "`n"
+if ($awCode -match 'uint8_t\s+pad_0\[(0x[0-9a-fA-F]+)\];\s*uint64_t\s+field_([0-9a-fA-F]+);\s*uint8_t\s+pad_[0-9a-fA-F]+\[0x[0-9a-fA-F]+\];\s*uint16_t\s+field_([0-9a-fA-F]+);') {
+    $awSkillPtr = '0x' + $Matches[2]
+    $awSkillId = '0x' + $Matches[3]
+}
+Add-Check 'ActionWrapper' 'ActiveSkillPtr' '0xf8'  $awSkillPtr
+Add-Check 'ActionWrapper' 'ActionSkillId'  '0x120' $awSkillId
+
+# 14. Chest (ChestDatRowPtr = 0x10)
+$chestRow = ''
+$chestFuncs = Find-AnchorFunc -Query 'TutorialSupportGemChest' -MustContainText 'Metadata/Chests/TutorialSupportGemChest'
+foreach ($fn in $chestFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if ($code -match 'if\s*\(v6\[([0-9]+)\]\s*!=\s*v11\)') {
+        $chestRow = '0x{0:x}' -f ([int]$Matches[1] * 8)
+        break
+    }
+}
+Add-Check 'Chest' 'ChestDatRowPtr' '0x10' $chestRow
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 

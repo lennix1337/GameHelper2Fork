@@ -19,6 +19,8 @@ namespace GameOffsets.Objects.Components
     [StructLayout(LayoutKind.Explicit, Pack = 1)]
     public struct ActionWrapperOffset
     {
+        [FieldOffset(0x0F8)] public IntPtr ActiveSkillPtr; // verified via sub_1401b3c60
+        [FieldOffset(0x120)] public ushort ActionSkillId; // verified via sub_1401b3c60
         [FieldOffset(0x158)] public ushort ActionFlags; // bit 13 (0x2000) = ground target vs entity target
         [FieldOffset(0x168)] public IntPtr TargetEntityPtr;
         [FieldOffset(0x178)] public StdTuple2D<int> TargetLocation;

@@ -88,6 +88,13 @@ namespace LootValue
         private double farmSessionTotalEx;
         private long farmSessionCombatMs;
         private long farmLastTickMs;
+        private uint farmLastGold;
+        private long farmGoldGained;
+        private bool farmHasGoldStart;
+        private int farmLastXp;
+        private int farmLastLevel;
+        private long farmXpGained;
+        private bool farmHasXpStart;
         private readonly Dictionary<string, long> ownedAlvaStacks = new(StringComparer.OrdinalIgnoreCase);
         private readonly FlipLedger flipLedger = new();
         private string copiedToastText = string.Empty;
@@ -1287,6 +1294,10 @@ namespace LootValue
             this.farmMapTotalEx = 0;
             this.farmSessionTotalEx = 0;
             this.farmSessionCombatMs = 0;
+            this.farmGoldGained = 0;
+            this.farmHasGoldStart = false;
+            this.farmXpGained = 0;
+            this.farmHasXpStart = false;
             this.farmMapStartMs = Environment.TickCount64;
             this.farmLastTickMs = this.farmMapStartMs;
         }
@@ -1362,6 +1373,43 @@ namespace LootValue
                         this.farmSessionCombatMs += dt;
                     }
                 }
+
+                if (area.Player.TryGetComponent<Player>(out var pComp))
+                {
+                    var curGold = pComp.ReadGoldNow();
+                    if (curGold > 0)
+                    {
+                        if (!this.farmHasGoldStart)
+                        {
+                            this.farmHasGoldStart = true;
+                            this.farmLastGold = curGold;
+                        }
+                        else if (curGold > this.farmLastGold)
+                        {
+                            this.farmGoldGained += (curGold - this.farmLastGold);
+                            this.farmLastGold = curGold;
+                        }
+                        else if (curGold < this.farmLastGold)
+                        {
+                            this.farmLastGold = curGold;
+                        }
+                    }
+
+                    if (pComp.Level > 0)
+                    {
+                        if (!this.farmHasXpStart || pComp.Level != this.farmLastLevel)
+                        {
+                            this.farmHasXpStart = true;
+                            this.farmLastLevel = pComp.Level;
+                            this.farmLastXp = pComp.Xp;
+                        }
+                        else if (pComp.Xp > this.farmLastXp)
+                        {
+                            this.farmXpGained += (pComp.Xp - this.farmLastXp);
+                            this.farmLastXp = pComp.Xp;
+                        }
+                    }
+                }
             }
 
             this.farmLastTickMs = nowMs;
@@ -1381,7 +1429,18 @@ namespace LootValue
             var sessionDiv = this.farmSessionTotalEx / divRate;
             var hours = this.farmSessionCombatMs / 3600000.0;
             var divPerHour = hours >= (10.0 / 3600.0) ? sessionDiv / hours : 0.0;
-            var text = $"Mapa: {mapMin}m{mapRemSec:00}s | +{this.farmMapTotalEx:0} ex | Sessao: {sessionDiv:0.0} Div ({divPerHour:0.0} Div/h)";
+            var text = $"Mapa: {mapMin}m{mapRemSec:00}s | +{this.farmMapTotalEx:0} ex | {divPerHour:0.0} Div/h";
+            if (hours >= (10.0 / 3600.0) && this.farmGoldGained > 0)
+            {
+                var goldPerHour = this.farmGoldGained / hours;
+                text += $" | Gold: {FormatCompactRate(goldPerHour)}/h";
+            }
+
+            if (hours >= (10.0 / 3600.0) && this.farmXpGained > 0)
+            {
+                var xpPerHour = this.farmXpGained / hours;
+                text += $" | XP: {FormatCompactRate(xpPerHour)}/h";
+            }
 
             var viewport = ImGui.GetMainViewport();
             var bg = ImGui.GetBackgroundDrawList();
@@ -1391,6 +1450,13 @@ namespace LootValue
             bg.AddRectFilled(min, max, 0xCC0D1117u, 5f);
             bg.AddRect(min, max, 0xAA00D7FFu, 5f, ImDrawFlags.None, 1.2f);
             bg.AddText(new Vector2(min.X + 8f, min.Y + 4f), 0xFFE8F4FFu, text);
+        }
+
+        private static string FormatCompactRate(double value)
+        {
+            if (value >= 1_000_000.0) return $"{value / 1_000_000.0:0.0}M";
+            if (value >= 1_000.0) return $"{value / 1_000.0:0}k";
+            return $"{value:0}";
         }
 
         private void DrawAngeFillToast()
@@ -2937,7 +3003,18 @@ namespace LootValue
             if (snap != null && snap.NinjaExPerDiv > 0)
             {
                 var exPerChaos = snap.NinjaChaosPerDiv > 0 ? snap.NinjaExPerDiv / snap.NinjaChaosPerDiv : 0;
-                ImGui.TextDisabled($"Taxas ({snap.League}): 1 Div = {snap.NinjaExPerDiv:0.#} ex | 1 Div = {snap.NinjaChaosPerDiv:0.#} c | 1 c = {exPerChaos:0.##} ex");
+                var liveGold = Core.States.InGameStateObject.CurrentAreaInstance.Player.TryGetComponent<Player>(out var angePlayer)
+                    ? angePlayer.ReadGoldNow()
+                    : 0u;
+                var ratesText = $"Taxas ({snap.League}): 1 Div = {snap.NinjaExPerDiv:0.#} ex | 1 Div = {snap.NinjaChaosPerDiv:0.#} c | 1 c = {exPerChaos:0.##} ex";
+                if (liveGold > 0)
+                {
+                    ratesText += $" | Gold: {liveGold:N0}";
+                }
+
+                ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
+                ImGui.TextUnformatted(ratesText);
+                ImGui.PopStyleColor();
             }
 
             if (DateTime.UtcNow < this.copiedToastUntilUtc && !string.IsNullOrEmpty(this.copiedToastText))

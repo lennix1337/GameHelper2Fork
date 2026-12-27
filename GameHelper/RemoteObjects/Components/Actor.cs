@@ -29,10 +29,14 @@ namespace GameHelper.RemoteObjects.Components
         public Actor(IntPtr address)
             : base(address) { }
 
-        /// <summary>
-        ///     Gets a value indicating what the player is doing.
-        /// </summary>
+        /// <summary>Gets a value indicating what the player is doing.</summary>
         public Animation Animation { get; private set; }
+
+        /// <summary>Gets the active skill ID inside ActionWrapper (+0x120, verified via zword).</summary>
+        public ushort ActionSkillId { get; private set; }
+
+        /// <summary>Gets the resolved skill name inside ActionWrapper (+0x0F8, verified via zword).</summary>
+        public string? ActionSkillName { get; private set; }
 
         /// <summary>
         ///     Gets the details of all known Active Skills.
@@ -277,11 +281,36 @@ namespace GameHelper.RemoteObjects.Components
             this.Animation = (Animation)data.AnimationId;
             this.HasCurrentAction = false;
             this.ActionFlags = 0;
+            this.ActionSkillId = 0;
+            this.ActionSkillName = null;
             this.ActionTargetGrid = default;
             this.ActionDestinationGrid = default;
             if (data.CurrentActionPtr != IntPtr.Zero)
             {
                 var action = reader.ReadMemory<ActionWrapperOffset>(data.CurrentActionPtr);
+                this.ActionSkillId = action.ActionSkillId;
+                if (action.ActiveSkillPtr != IntPtr.Zero && (long)action.ActiveSkillPtr > 0x10000)
+                {
+                    try
+                    {
+                        var sd = reader.ReadMemory<ActiveSkillDetails>(action.ActiveSkillPtr);
+                        if (sd.GrantedEffectsPerLevelDatRow != IntPtr.Zero && (long)sd.GrantedEffectsPerLevelDatRow > 0x10000)
+                        {
+                            var (skillName, _) = ((string, IntPtr))Core.GgpkObjectCache.AddOrGetExisting(
+                                sd.GrantedEffectsPerLevelDatRow,
+                                key => (reader.ReadUnicodeString(reader.ReadMemory<IntPtr>(key)), key));
+                            if (!string.IsNullOrWhiteSpace(skillName))
+                            {
+                                this.ActionSkillName = skillName;
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Transient action pointer during animation transitions.
+                    }
+                }
+
                 var tx = action.TargetLocation.X;
                 var ty = action.TargetLocation.Y;
                 if ((tx != 0 || ty != 0) && Math.Abs(tx) < 50000 && Math.Abs(ty) < 50000)

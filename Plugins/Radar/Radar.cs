@@ -1442,6 +1442,18 @@ namespace Radar
                                 break;
                             case EntitySubtypes.Strongbox:
                                 DrawIcon(strongboxIcon);
+                                if (entityValue.TryGetComponent<Chest>(out var sbChest) &&
+                                    !string.IsNullOrEmpty(sbChest.ChestDisplayName))
+                                {
+                                    var sbCol = ImGuiHelper.Color(255, 215, 64, 255);
+                                    var sbHalf = this.GetTextHalfSize(sbChest.ChestDisplayName);
+                                    var sbMin = new Vector2(screenPos.X + 8f, screenPos.Y - sbHalf.Y - 1f);
+                                    var sbMax = new Vector2(sbMin.X + (sbHalf.X * 2f) + 6f, sbMin.Y + (sbHalf.Y * 2f) + 2f);
+                                    fgDraw.AddRectFilled(sbMin, sbMax, ImGuiHelper.Color(12, 14, 18, 220), 3f);
+                                    fgDraw.AddRect(sbMin, sbMax, sbCol, 3f, ImDrawFlags.None, 1f);
+                                    fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(sbMin.X + 3f, sbMin.Y + 1f), sbCol, sbChest.ChestDisplayName);
+                                }
+
                                 break;
                         }
 

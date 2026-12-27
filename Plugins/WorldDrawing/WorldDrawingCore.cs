@@ -364,9 +364,11 @@ namespace WorldDrawing
                                 draw.AddLine(targetScreen - new Vector2(0f, 9f), targetScreen + new Vector2(0f, 9f), 0xFFFFFFFFu, 1.8f);
                                 if (isHeavy)
                                 {
-                                    var shortAnim = actor.Animation.ToString();
-                                    if (shortAnim.Length > 18) shortAnim = shortAnim[..18];
-                                    draw.AddText(targetScreen - new Vector2(44f, 24f), 0xFF4444FFu, $"!{shortAnim} ({castElapsedSec:0.1}s)");
+                                    var skillLabel = !string.IsNullOrWhiteSpace(actor.ActionSkillName)
+                                        ? actor.ActionSkillName.Replace("_", " ", StringComparison.Ordinal).Trim().ToUpperInvariant()
+                                        : actor.Animation.ToString();
+                                    if (skillLabel.Length > 18) skillLabel = skillLabel[..18].TrimEnd();
+                                    draw.AddText(targetScreen - new Vector2(44f, 24f), 0xFF4444FFu, $"!{skillLabel} ({castElapsedSec:0.1}s)");
                                 }
                             }
 

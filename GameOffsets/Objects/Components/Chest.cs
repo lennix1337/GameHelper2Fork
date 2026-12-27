@@ -14,6 +14,7 @@ namespace GameOffsets.Objects.Components
     [StructLayout(LayoutKind.Explicit, Pack = 1)]
     public struct ChestsStructInternal
     {
+        [FieldOffset(0x10)] public IntPtr ChestDatRowPtr; // Verified via zword: sub_1410fe8d0 (v6[2])
         [FieldOffset(0x21)] public bool IsLabelVisible;
         [FieldOffset(0x50)] public IntPtr StrongboxDatPtr;
     }
