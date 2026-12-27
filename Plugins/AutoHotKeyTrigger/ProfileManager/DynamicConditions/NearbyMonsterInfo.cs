@@ -24,6 +24,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         private readonly int[] largeCircleUndamageableCount = { 0, 0, 0, 0 };
         private readonly int[] smallCircleCorpseCount = { 0, 0, 0, 0 };
         private readonly int[] largeCircleCorpseCount = { 0, 0, 0, 0 };
+        private readonly HashSet<string> nearbyBossBuffs = new(StringComparer.OrdinalIgnoreCase);
         private readonly InGameState state;
 
         /// <summary>
@@ -97,6 +98,82 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
                         {
                             this.incrementCounter(omp.Rarity, ref this.largeCircleUndamageableCount);
                         }
+
+                        if (omp.Rarity >= Rarity.Rare)
+                        {
+                            this.RecordBossState(entity, omp.Rarity);
+                        }
+                    }
+                }
+            }
+        }
+
+        /// <summary>Gets a value indicating whether a nearby Rare/Unique monster is stunned, electrocuted, or frozen.</summary>
+        public bool HasBossStunned { get; private set; }
+
+        /// <summary>Gets a value indicating whether a nearby Rare/Unique monster has broken armour or exposure/vulnerability.</summary>
+        public bool HasBossArmourBroken { get; private set; }
+
+        /// <summary>Gets the lowest HP percent among alive Unique monsters in the outer circle (100 if none).</summary>
+        public int LowestBossHpPercent { get; private set; } = 100;
+
+        /// <summary>Gets the lowest HP percent among alive Rare/Unique monsters in the outer circle (100 if none).</summary>
+        public int LowestRareOrBossHpPercent { get; private set; } = 100;
+
+        /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching <paramref name="substring"/>.</summary>
+        public bool HasNearbyBossBuff(string substring)
+        {
+            if (string.IsNullOrWhiteSpace(substring))
+            {
+                return false;
+            }
+
+            foreach (var buff in this.nearbyBossBuffs)
+            {
+                if (buff.Contains(substring, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private void RecordBossState(Entity entity, Rarity rarity)
+        {
+            if (entity.TryGetComponent<Life>(out var life))
+            {
+                var hpPct = Math.Clamp(life.Health.CurrentInPercent(), 0, 100);
+                if (hpPct < this.LowestRareOrBossHpPercent)
+                {
+                    this.LowestRareOrBossHpPercent = hpPct;
+                }
+
+                if (rarity == Rarity.Unique && hpPct < this.LowestBossHpPercent)
+                {
+                    this.LowestBossHpPercent = hpPct;
+                }
+            }
+
+            if (entity.TryGetComponent<Buffs>(out var buffs) && buffs.StatusEffects != null)
+            {
+                foreach (var key in buffs.StatusEffects.Keys)
+                {
+                    if (string.IsNullOrEmpty(key)) continue;
+                    this.nearbyBossBuffs.Add(key);
+                    if (key.Contains("stun", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("electrocute", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("freeze", StringComparison.OrdinalIgnoreCase))
+                    {
+                        this.HasBossStunned = true;
+                    }
+
+                    if (key.Contains("armour_break", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("broken_armour", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("exposed", StringComparison.OrdinalIgnoreCase) ||
+                        key.Contains("vulnerability", StringComparison.OrdinalIgnoreCase))
+                    {
+                        this.HasBossArmourBroken = true;
                     }
                 }
             }

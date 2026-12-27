@@ -18,6 +18,31 @@ namespace WorldDrawing
         public bool OnlyShowAbyssPathWhenLargeMapHidden = false;
 
         /// <summary>
+        ///     Enable real-time hazard, telegraph, and safe dodge spot prediction in combat areas.
+        /// </summary>
+        public bool EnableDodgePredictor = true;
+
+        /// <summary>
+        ///     Draw pulsing red warning circles and elapsed age on Volatile / on-death / mortar hazards.
+        /// </summary>
+        public bool ShowVolatileTimers = true;
+
+        /// <summary>
+        ///     Draw directional attack lines/cones for attacking Rares/Bosses and incoming projectiles.
+        /// </summary>
+        public bool ShowThreatTelegraphs = true;
+
+        /// <summary>
+        ///     Compute and draw the nearest walkable safe dodge spot when a danger zone is close.
+        /// </summary>
+        public bool ShowSafeSpotSuggestion = true;
+
+        /// <summary>
+        ///     Grid-unit scan radius around the player for threat detection.
+        /// </summary>
+        public float ThreatScanRadius = 90f;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

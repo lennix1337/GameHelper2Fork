@@ -245,6 +245,21 @@ namespace Radar
         public bool ShowSmoothPath = true;
 
         /// <summary>
+        /// Compute and draw an optimal TSP + A* GPS route through alive Rares/Bosses and tracked POIs.
+        /// </summary>
+        public bool EnableMapGps = true;
+
+        /// <summary>
+        /// Project the next GPS route waypoints directly onto the game world floor.
+        /// </summary>
+        public bool ShowGpsInWorld = true;
+
+        /// <summary>
+        /// Show a compact GPS HUD banner with remaining stops and next target distance.
+        /// </summary>
+        public bool ShowGpsHud = true;
+
+        /// <summary>
         /// Thickness of the POI direction lines in screen pixels.
         /// </summary>
         public float DirectionLineThickness = 0.1f;

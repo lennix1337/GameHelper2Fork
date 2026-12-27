@@ -117,6 +117,7 @@ namespace Radar
         private ConcurrentDictionary<string, (Vector2 gridPos, float height, string category, string iconKey)> trackedNodes = new();
         private long nextTrackedScanTime;
         private Task? pendingTrackedScanTask;
+        private readonly MapGpsRouter gpsRouter = new();
 
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
 
@@ -160,6 +161,14 @@ namespace Radar
             }
 
             ImGui.Checkbox(this.PluginText.Label("settings.hide_hideout_town", "Hide Radar when in Hideout/Town", "RadarHideHideoutTown"), ref this.Settings.DrawWhenNotInHideoutOrTown);
+            ImGui.Checkbox("Enable Map GPS (optimal route through Rares/POIs)", ref this.Settings.EnableMapGps);
+            if (this.Settings.EnableMapGps)
+            {
+                ImGui.SameLine();
+                ImGui.Checkbox("World line##GpsWorld", ref this.Settings.ShowGpsInWorld);
+                ImGui.SameLine();
+                ImGui.Checkbox("GPS HUD##GpsHud", ref this.Settings.ShowGpsHud);
+            }
             ImGui.Checkbox(this.PluginText.Label("settings.hide_background", "Hide Radar when game is in the background", "RadarHideBackground"), ref this.Settings.DrawWhenForeground);
             ImGui.Checkbox(this.PluginText.Label("settings.hide_paused", "Hide Radar when game is paused", "RadarHidePaused"), ref this.Settings.DrawWhenNotPaused);
             if (ImGui.Checkbox(this.PluginText.Label("settings.modify_culling_window", "Modify Large Map Culling Window", "RadarModifyCullingWindow"), ref this.Settings.ModifyCullWindow))
@@ -443,6 +452,21 @@ namespace Radar
             this.RebuildEntityPaths();
             this.RebuildTrackedNodes();
 
+            var showGps = this.Settings.EnableMapGps && !areaDetails.IsHideout && !areaDetails.IsTown;
+            if (showGps)
+            {
+                this.gpsRouter.Update(currentAreaInstance, trackingPos, this.trackedNodes, this.Settings.ReachedPathDistance);
+                if (this.Settings.ShowGpsInWorld)
+                {
+                    this.gpsRouter.DrawInWorld(currentAreaInstance, trackingPos, trackingHeight, currentAreaInstance.GridHeightData);
+                }
+
+                if (this.Settings.ShowGpsHud)
+                {
+                    this.gpsRouter.DrawHud(trackingPos);
+                }
+            }
+
             if (largeMap.IsVisible && !Core.States.InGameStateObject.GameUi.WorldMapPanel.IsVisible)
             {
                 if (this.largeMapDiagonalLength <= 0)
@@ -473,6 +497,10 @@ namespace Radar
                 this.DrawTgtIcons(largeMapRealCenter, trackingPos, trackingHeight, largeMapModifiedZoom * 5f);
                 this.DrawMapIcons(largeMapRealCenter, trackingPos, trackingHeight, largeMapModifiedZoom * 5f);
                 this.DrawEntityPaths(largeMapRealCenter, trackingPos, trackingHeight);
+                if (showGps)
+                {
+                    this.gpsRouter.DrawOnMap(largeMapRealCenter, trackingPos, trackingHeight, currentAreaInstance.GridHeightData, false);
+                }
                 ImGui.End();
             }
 
@@ -506,6 +534,10 @@ namespace Radar
                 this.DrawTgtIcons(miniMapCenter, trackingPos, trackingHeight, miniMap.Zoom);
                 this.DrawMapIcons(miniMapCenter, trackingPos, trackingHeight, miniMap.Zoom);
                 this.DrawEntityPaths(miniMapCenter, trackingPos, trackingHeight, true);
+                if (showGps)
+                {
+                    this.gpsRouter.DrawOnMap(miniMapCenter, trackingPos, trackingHeight, currentAreaInstance.GridHeightData, true);
+                }
                 ImGui.End();
             }
         }
@@ -2881,6 +2913,7 @@ namespace Radar
             this.observedAreaInstanceAddress = IntPtr.Zero;
             this.observedAreaHash = string.Empty;
             this.observedWalkableData = Array.Empty<byte>();
+            this.gpsRouter.Reset();
         }
 
         private bool IsLocalCoopActive(Render playerRender, bool hasOtherPlayer)

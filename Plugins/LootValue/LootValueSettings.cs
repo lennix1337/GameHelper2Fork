@@ -39,6 +39,15 @@ namespace LootValue
         /// <summary>Comma-separated substring patterns matched against Waystone explicit mod names.</summary>
         public string DangerousMapModPatterns = "NoLeech,CannotLeech,LessRecovery,ReducedRecovery,CannotRegen,Penetration,TemporalChains,MaxResist,Reflect,ElementalWeakness";
 
+        /// <summary>Score Rare items in stash/inventory and tag S-TIER / A-TIER rolls.</summary>
+        public bool EnableRareXRay = true;
+
+        /// <summary>Minimum score threshold for Rare X-Ray badges (30-100).</summary>
+        public int RareXRayMinScore = 50;
+
+        /// <summary>Show Ritual EV calculator (Best Buy / Best Defer / Reroll verdict) above the Ritual reward grid.</summary>
+        public bool ShowRitualEvCalculator = true;
+
         /// <summary>Draw a price at the right edge of each open Runeshape Combinations row, and on the map.</summary>
         public bool ShowRunestoneLabels = true;
 

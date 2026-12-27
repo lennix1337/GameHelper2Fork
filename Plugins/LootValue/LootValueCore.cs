@@ -228,6 +228,14 @@ namespace LootValue
                     ref this.Settings.DangerousMapModPatterns,
                     256);
             }
+
+            ImGui.Checkbox("Rare Item X-Ray (S/A tier badges)", ref this.Settings.EnableRareXRay);
+            if (this.Settings.EnableRareXRay)
+            {
+                ImGui.SliderInt("Rare X-Ray min score", ref this.Settings.RareXRayMinScore, 30, 100);
+            }
+
+            ImGui.Checkbox("Ritual EV Calculator (Ex/1k Tribute)", ref this.Settings.ShowRitualEvCalculator);
             ImGui.Separator();
             ImGui.Text(this.PluginText.T("section.runestones", "Runestones"));
             ImGui.Checkbox(this.PluginText.Label("settings.show_runestone_labels", "Show price on each Runeshape line", "LootValueShowRunestoneLabels"), ref this.Settings.ShowRunestoneLabels);
@@ -985,6 +993,12 @@ namespace LootValue
                 this.DrawPanelTotal(this.cachedRightSlots, gameUi.RightPanel.Position, gameUi.RightPanel.Size, "Inv");
             }
 
+            if (ritualAddress != IntPtr.Zero && this.Settings.ShowRitualEvCalculator &&
+                PluginUiElementReflection.TryGetAbsoluteRect(ritualAddress, out var evRitualPos, out var evRitualSize))
+            {
+                this.DrawRitualEvPanel(ritualAddress, evRitualPos, evRitualSize);
+            }
+
             if (this.Settings.ShowSlotDebugInfo)
             {
                 this.DrawSlotDiagnosticsWindow();
@@ -1154,6 +1168,13 @@ namespace LootValue
                     badgeText = tabletTag;
                     badgeColor = 0xFF00D7FFu;
                     borderColor = 0xCC00D7FFu;
+                }
+                else if (this.Settings.EnableRareXRay &&
+                         RareItemEvaluator.Evaluate(item, this.Settings.RareXRayMinScore) is RareEvaluation rareEval)
+                {
+                    badgeText = rareEval.Badge;
+                    badgeColor = rareEval.BadgeColor;
+                    borderColor = rareEval.BorderColor;
                 }
 
                 if (valueText.Length == 0 && badgeText == null) continue;
@@ -1409,6 +1430,126 @@ namespace LootValue
             var font = ImGui.GetFont();
             var baseSize = ImGui.GetFontSize();
             this.DrawValueLabel(fg, font, baseSize, new Vector2(panelPos.X + 12f, panelPos.Y + 6f), text, color, highlight);
+        }
+
+        private void DrawRitualEvPanel(IntPtr ritualGridAddress, Vector2 ritualPos, Vector2 ritualSize)
+        {
+            if (this.cachedRitualSlots.Count == 0 || !this.TryGetVisibleChildren(ritualGridAddress, out var tiles))
+            {
+                return;
+            }
+
+            var tributeByItem = new Dictionary<IntPtr, int>();
+            foreach (var tile in tiles)
+            {
+                var ptrObj = this.readIntPtrMethod?.Invoke(this.handleObj, new object[] { tile + UiElementItemAddressOffset });
+                if (ptrObj is not IntPtr itemPtr || itemPtr == IntPtr.Zero) continue;
+
+                var tribute = this.TryReadTileTributeCost(tile);
+                if (tribute > 0)
+                {
+                    tributeByItem[itemPtr] = tribute;
+                }
+            }
+
+            SlotInfo bestBuy = default;
+            var bestEv = -1.0;
+            var bestBuyTribute = 0;
+
+            SlotInfo bestDefer = default;
+            var bestDeferEx = -1.0;
+
+            foreach (var slot in this.cachedRitualSlots)
+            {
+                if (slot.ValueEx <= 0) continue;
+
+                if (slot.ValueEx > bestDeferEx)
+                {
+                    bestDeferEx = slot.ValueEx;
+                    bestDefer = slot;
+                }
+
+                if (tributeByItem.TryGetValue(slot.ItemAddress, out var tribute) && tribute > 0)
+                {
+                    var evPer1k = (slot.ValueEx * 1000.0) / tribute;
+                    if (evPer1k > bestEv)
+                    {
+                        bestEv = evPer1k;
+                        bestBuy = slot;
+                        bestBuyTribute = tribute;
+                    }
+                }
+            }
+
+            if (bestDeferEx <= 0)
+            {
+                return;
+            }
+
+            var fg = ImGui.GetBackgroundDrawList();
+            if (bestEv > 0 && bestBuy.ItemAddress != IntPtr.Zero)
+            {
+                fg.AddRect(
+                    bestBuy.Position,
+                    bestBuy.Position + bestBuy.Size,
+                    0xFF44FF44u,
+                    2f,
+                    ImDrawFlags.None,
+                    3f);
+            }
+
+            var buyLine = bestEv > 0
+                ? $"Best Buy: {bestEv:0.0} ex/1k ({bestBuy.ValueText} / {bestBuyTribute} trib)"
+                : $"Best Buy: {bestDefer.ValueText} (tribute N/A)";
+            var deferLine = $"Best Defer: {bestDeferEx:0.#} ex";
+            var verdict = (bestDeferEx >= 5.0 || bestEv >= 2.0) ? "BUY / DEFER" : "REROLL OK";
+            var verdictColor = (bestDeferEx >= 5.0 || bestEv >= 2.0) ? 0xFF44FF44u : 0xFF44CCFFu;
+
+            var panelPos = new Vector2(ritualPos.X, Math.Max(4f, ritualPos.Y - 62f));
+            var panelWidth = Math.Max(260f, Math.Min(420f, ritualSize.X));
+            fg.AddRectFilled(panelPos, panelPos + new Vector2(panelWidth, 56f), 0xD8000000u, 5f);
+            fg.AddRect(panelPos, panelPos + new Vector2(panelWidth, 56f), verdictColor, 5f, ImDrawFlags.None, 1.5f);
+
+            var font = ImGui.GetFont();
+            var fontSize = ImGui.GetFontSize();
+            fg.AddText(font, fontSize, panelPos + new Vector2(8f, 4f), 0xFFFFFFFFu, buyLine);
+            fg.AddText(font, fontSize, panelPos + new Vector2(8f, 22f), 0xFFEEEEEEu, deferLine);
+            fg.AddText(font, fontSize, panelPos + new Vector2(8f, 38f), verdictColor, $"Verdict: {verdict}");
+        }
+
+        private int TryReadTileTributeCost(IntPtr tileAddress)
+        {
+            var queue = new Queue<(IntPtr Addr, int Depth)>();
+            var visited = new HashSet<IntPtr>();
+            queue.Enqueue((tileAddress, 0));
+
+            while (queue.Count > 0 && visited.Count < 48)
+            {
+                var (addr, depth) = queue.Dequeue();
+                if (addr == IntPtr.Zero || !visited.Add(addr) || depth > 4) continue;
+
+                var text = this.ReadUiElementText(addr);
+                if (!string.IsNullOrWhiteSpace(text) && !text.Contains('x', StringComparison.OrdinalIgnoreCase))
+                {
+                    var cleaned = text.Replace(",", string.Empty).Replace(".", string.Empty).Trim();
+                    if (cleaned.Length >= 2 && cleaned.Length <= 6 &&
+                        int.TryParse(cleaned, NumberStyles.None, CultureInfo.InvariantCulture, out var num) &&
+                        num is >= 50 and <= 50000)
+                    {
+                        return num;
+                    }
+                }
+
+                if (this.TryGetVisibleChildren(addr, out var kids))
+                {
+                    foreach (var kid in kids)
+                    {
+                        queue.Enqueue((kid, depth + 1));
+                    }
+                }
+            }
+
+            return 0;
         }
 
         /// <summary>

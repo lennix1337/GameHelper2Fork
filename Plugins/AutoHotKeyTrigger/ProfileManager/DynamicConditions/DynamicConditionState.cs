@@ -261,6 +261,21 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         /// </summary>
         public bool PlayerIsShapeShifted { get; }
 
+        /// <summary>Gets whether a nearby Rare/Unique monster is stunned, electrocuted, or frozen.</summary>
+        public bool NearbyBossStunned => this.nearbyMonsterInfo.Value.HasBossStunned;
+
+        /// <summary>Gets whether a nearby Rare/Unique monster has broken armour, exposure, or vulnerability.</summary>
+        public bool NearbyBossArmourBroken => this.nearbyMonsterInfo.Value.HasBossArmourBroken;
+
+        /// <summary>Gets the lowest HP percent among alive Unique monsters in the outer circle (100 if none).</summary>
+        public int NearbyBossHpPercent => this.nearbyMonsterInfo.Value.LowestBossHpPercent;
+
+        /// <summary>Gets the lowest HP percent among alive Rare/Unique monsters in the outer circle (100 if none).</summary>
+        public int NearbyRareOrBossHpPercent => this.nearbyMonsterInfo.Value.LowestRareOrBossHpPercent;
+
+        /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching the substring.</summary>
+        public bool NearbyBossHasBuff(string buffSubstring) => this.nearbyMonsterInfo.Value.HasNearbyBossBuff(buffSubstring);
+
         /// <summary>
         ///     Capture the key press event
         /// </summary>

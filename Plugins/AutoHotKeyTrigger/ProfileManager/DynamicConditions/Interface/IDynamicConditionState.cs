@@ -181,5 +181,20 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions.Interface
         ///     Gets the value indicating if player is shapeshifted or not.
         /// </summary>
         bool PlayerIsShapeShifted { get; }
+
+        /// <summary>Gets whether a nearby Rare/Unique monster is stunned, electrocuted, or frozen.</summary>
+        bool NearbyBossStunned { get; }
+
+        /// <summary>Gets whether a nearby Rare/Unique monster has broken armour, exposure, or vulnerability.</summary>
+        bool NearbyBossArmourBroken { get; }
+
+        /// <summary>Gets the lowest HP percent among alive Unique monsters in the outer circle (100 if none).</summary>
+        int NearbyBossHpPercent { get; }
+
+        /// <summary>Gets the lowest HP percent among alive Rare/Unique monsters in the outer circle (100 if none).</summary>
+        int NearbyRareOrBossHpPercent { get; }
+
+        /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching the substring.</summary>
+        bool NearbyBossHasBuff(string buffSubstring);
     }
 }
