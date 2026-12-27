@@ -6,10 +6,16 @@ namespace LootValue
     using GameHelper.RemoteObjects.States.InGameStateObjects;
 
     /// <summary>
-    /// Highlights high-value Normal/Magic Chance Orb and crafting bases ignored by market flat pricing.
+    /// Highlights high-value Exceptional quality/socket bases, Tier 4/5 unidentified rares,
+    /// fractured items, Chance Orb bases, and ilvl 82+ crafting bases.
     /// </summary>
     public static class BaseItemHighlighter
     {
+        private static readonly string[] ExcludedQualityPaths =
+        {
+            "Gem", "Flask", "Jewel", "Charm", "Waystone", "Tablet",
+        };
+
         private static readonly string[] ChanceBases =
         {
             "Heavy Belt",
@@ -34,16 +40,60 @@ namespace LootValue
             "Expert Lizardscale Boots",
         };
 
-        public static (string Tag, uint Color, uint Border)? Classify(Item item, string customBasesCsv)
+        public static (string Tag, uint Color, uint Border, bool IsJackpot)? Classify(Item item, string customBasesCsv)
         {
-            if (item != null &&
-                item.TryGetComponent<Sockets>(out var sockets) &&
-                sockets.IsExceptionalForPath(item.Path))
+            if (item == null)
             {
-                return ($"★ {sockets.SocketCount}S EXCEPTIONAL", 0xFF00D7FFu, 0xCC00D7FFu);
+                return null;
             }
 
-            if (item == null || !item.TryGetComponent<Mods>(out var mods) || mods.Rarity > Rarity.Magic)
+            var path = item.Path ?? string.Empty;
+            var isQualityExcluded = IsExcludedPath(path);
+            var hasExceptionalQuality = !isQualityExcluded &&
+                item.TryGetComponent<Quality>(out var qual) &&
+                qual.IsExceptionalQuality;
+            var qualValue = hasExceptionalQuality && item.TryGetComponent<Quality>(out var qVal) ? qVal.ItemQuality : 0;
+
+            var hasExceptionalSockets =
+                item.TryGetComponent<Sockets>(out var sockets) &&
+                sockets.IsExceptionalForPath(path);
+
+            if (hasExceptionalQuality && hasExceptionalSockets)
+            {
+                return ($"★ {sockets!.SocketCount}S {qualValue}% JACKPOT", 0xFF00D7FFu, 0xFF00D7FFu, true);
+            }
+
+            if (hasExceptionalQuality)
+            {
+                return ($"★ {qualValue}% QUAL", 0xFF00D7FFu, 0xCC00D7FFu, true);
+            }
+
+            if (hasExceptionalSockets)
+            {
+                return ($"★ {sockets!.SocketCount}S EXCEPTIONAL", 0xFF00D7FFu, 0xCC00D7FFu, true);
+            }
+
+            if (!item.TryGetComponent<Mods>(out var mods))
+            {
+                return null;
+            }
+
+            if (mods.UnidentifiedItemTier >= 4)
+            {
+                return ($"★ T{mods.UnidentifiedItemTier} RARE", 0xFF00D7FFu, 0xFF00D7FFu, true);
+            }
+
+            if (mods.UnidentifiedItemTier == 3)
+            {
+                return ("T3 RARE", 0xFFFFDD66u, 0xCCFFDD66u, false);
+            }
+
+            if (mods.IsFractured)
+            {
+                return ("★ FRACTURED", 0xFF3399FFu, 0xCC3399FFu, true);
+            }
+
+            if (mods.Rarity > Rarity.Magic)
             {
                 return null;
             }
@@ -53,7 +103,6 @@ namespace LootValue
                 return null;
             }
 
-            var path = item.Path ?? string.Empty;
             if (path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
                 path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
                 path.Contains("Flask", StringComparison.OrdinalIgnoreCase))
@@ -61,10 +110,14 @@ namespace LootValue
                 return null;
             }
 
-            return ClassifyByName(baseComp.BaseItemName.Trim(), mods.Rarity, customBasesCsv);
+            return ClassifyByName(baseComp.BaseItemName.Trim(), mods.Rarity, customBasesCsv, mods.ItemLevel);
         }
 
-        public static (string Tag, uint Color, uint Border)? ClassifyByName(string baseName, Rarity rarity, string customBasesCsv)
+        public static (string Tag, uint Color, uint Border, bool IsJackpot)? ClassifyByName(
+            string baseName,
+            Rarity rarity,
+            string customBasesCsv,
+            uint itemLevel = 0)
         {
             if (string.IsNullOrWhiteSpace(baseName) || rarity > Rarity.Magic)
             {
@@ -75,15 +128,21 @@ namespace LootValue
             {
                 if (string.Equals(baseName, cb, StringComparison.OrdinalIgnoreCase))
                 {
-                    return ("★ CHANCE", 0xFF00D7FFu, 0xCC00D7FFu);
+                    return ("★ CHANCE", 0xFF00D7FFu, 0xCC00D7FFu, false);
                 }
             }
 
+            if (itemLevel != 0 && itemLevel < 82)
+            {
+                return null;
+            }
+
+            var craftTag = itemLevel >= 82 ? $"★ i{itemLevel} BASE" : "★ BASE";
             foreach (var craftBase in DefaultCraftBases)
             {
                 if (string.Equals(baseName, craftBase, StringComparison.OrdinalIgnoreCase))
                 {
-                    return ("★ BASE", 0xFFFFFF44u, 0xCCFFFF44u);
+                    return (craftTag, 0xFFFFFF44u, 0xCCFFFF44u, false);
                 }
             }
 
@@ -94,12 +153,30 @@ namespace LootValue
                 {
                     if (string.Equals(baseName, entry, StringComparison.OrdinalIgnoreCase))
                     {
-                        return ("★ BASE", 0xFFFFFF44u, 0xCCFFFF44u);
+                        return (craftTag, 0xFFFFFF44u, 0xCCFFFF44u, false);
                     }
                 }
             }
 
             return null;
+        }
+
+        private static bool IsExcludedPath(string path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            foreach (var excluded in ExcludedQualityPaths)
+            {
+                if (path.Contains(excluded, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
     }
 }

@@ -294,6 +294,56 @@ Add-Check 'AreaTransition' 'WorldAreaId'        '0x28' $atAreaId
 Add-Check 'AreaTransition' 'TransitionType'     '0x2c' $atType
 Add-Check 'AreaTransition' 'WorldAreaDatRowPtr' '0x48' $atRow
 
+# 11. Item-Filter Native Getters (Mods.FracturedModCount = 0x92, Mods.ItemLevel = 0x240, Mods.UnidentifiedItemTier = 0x248, Quality.ItemQuality = 0x18)
+function Get-FilterGetterAddr {
+    param([string]$Name)
+    $json = zword find-string $ExePath $Name --limit 5 | ConvertFrom-Json
+    foreach ($s in $json.strings) {
+        if ($s.text -ne $Name -or -not $s.data_references) { continue }
+        foreach ($dr in $s.data_references) {
+            foreach ($f in $dr.record_fields) {
+                if ($f.offset -eq 16 -and $f.kind -eq 'code_pointer' -and $f.value) {
+                    return $f.value
+                }
+            }
+        }
+    }
+    return ''
+}
+
+$ilvlAddr = Get-FilterGetterAddr -Name 'ItemLevel'
+$ilvlOff = ''
+if ($ilvlAddr) {
+    $code = (zword decompile $ExePath $ilvlAddr --text) -join "`n"
+    if ($code -match 'uint32_t\*\)\(v1\s*\+\s*(0x[0-9a-fA-F]+)\)') { $ilvlOff = $Matches[1] }
+}
+
+$tierAddr = Get-FilterGetterAddr -Name 'UnidentifiedItemTier'
+$tierOff = ''
+if ($tierAddr) {
+    $code = (zword decompile $ExePath $tierAddr --text) -join "`n"
+    if ($code -match 'uint32_t\*\)\(v1\s*\+\s*(0x[0-9a-fA-F]+)\)') { $tierOff = $Matches[1] }
+}
+
+$fracAddr = Get-FilterGetterAddr -Name 'FracturedItem'
+$fracOff = ''
+if ($fracAddr) {
+    $code = (zword decompile $ExePath $fracAddr --text) -join "`n"
+    if ($code -match 'uint8_t\s+pad_0\[(0x[0-9a-fA-F]+)\];\s*uint8_t\s+field_([0-9a-fA-F]+);') { $fracOff = '0x' + $Matches[2] }
+}
+
+$qualAddr = Get-FilterGetterAddr -Name 'Quality'
+$qualOff = ''
+if ($qualAddr) {
+    $code = (zword decompile $ExePath $qualAddr --text) -join "`n"
+    if ($code -match 'uint8_t\s+pad_10\[8\];\s*uint32_t\s+field_([0-9a-fA-F]+);') { $qualOff = '0x' + $Matches[1] }
+}
+
+Add-Check 'Mods'    'FracturedModCount'    '0x92'  $fracOff
+Add-Check 'Mods'    'ItemLevel'            '0x240' $ilvlOff
+Add-Check 'Mods'    'UnidentifiedItemTier' '0x248' $tierOff
+Add-Check 'Quality' 'ItemQuality'          '0x18'  $qualOff
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 

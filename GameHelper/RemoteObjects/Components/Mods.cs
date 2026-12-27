@@ -28,6 +28,26 @@ namespace GameHelper.RemoteObjects.Components
         public Rarity Rarity { get; private set; } = Rarity.Normal;
 
         /// <summary>
+        ///     Gets the item level (Mods + 0x240, verified via zword).
+        /// </summary>
+        public uint ItemLevel { get; private set; }
+
+        /// <summary>
+        ///     Gets the unidentified item tier (Mods + 0x248, verified via zword).
+        /// </summary>
+        public uint UnidentifiedItemTier { get; private set; }
+
+        /// <summary>
+        ///     Gets the fractured modifier count (Mods + 0x92, verified via zword).
+        /// </summary>
+        public byte FracturedModCount { get; private set; }
+
+        /// <summary>
+        ///     Gets whether this item has one or more fractured modifiers.
+        /// </summary>
+        public bool IsFractured => this.FracturedModCount > 0;
+
+        /// <summary>
         ///     Gets the mods and their values of the entity.
         ///     If a mod doesn't have a value, it will be represented by
         ///     <see cref="float.NaN"/>.
@@ -38,13 +58,27 @@ namespace GameHelper.RemoteObjects.Components
             EnchantMods = new(),
             HellscapeMods = new();
 
+        /// <inheritdoc />
+        protected override void CleanUpData()
+        {
+            base.CleanUpData();
+            this.Rarity = Rarity.Normal;
+            this.ItemLevel = 0;
+            this.UnidentifiedItemTier = 0;
+            this.FracturedModCount = 0;
+            this.ImplicitMods.Clear();
+            this.ExplicitMods.Clear();
+            this.EnchantMods.Clear();
+            this.HellscapeMods.Clear();
+        }
+
         /// <summary>
         ///     Converts the <see cref="Mods" /> class data to ImGui.
         /// </summary>
         internal override void ToImGui()
         {
             base.ToImGui();
-            ImGui.Text($"Rarity: {this.Rarity}");
+            ImGui.Text($"Rarity: {this.Rarity} | ilvl: {this.ItemLevel} | UnidTier: {this.UnidentifiedItemTier} | Fractured: {this.FracturedModCount}");
             ObjectMagicProperties.ModsToImGui("ImplicitMods", this.ImplicitMods);
             ObjectMagicProperties.ModsToImGui("ExplicitMods", this.ExplicitMods);
             ObjectMagicProperties.ModsToImGui("EnchantMods", this.EnchantMods);
@@ -58,6 +92,9 @@ namespace GameHelper.RemoteObjects.Components
             var data = reader.ReadMemory<ModsOffsets>(this.Address);
             this.OwnerEntityAddress = data.Header.EntityPtr;
             this.Rarity = (Rarity)data.Details0.Rarity;
+            this.ItemLevel = data.ItemLevel;
+            this.UnidentifiedItemTier = data.UnidentifiedItemTier;
+            this.FracturedModCount = data.Details0.FracturedModCount;
 
             if (hasAddressChanged)
             {

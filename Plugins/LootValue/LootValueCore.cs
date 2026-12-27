@@ -81,6 +81,13 @@ namespace LootValue
         private string lastDropAlertAreaHash = string.Empty;
         private string dropToastText = string.Empty;
         private long dropToastUntilMs;
+        private string farmAreaHash = string.Empty;
+        private long farmMapStartMs;
+        private readonly Dictionary<uint, double> farmMapDropValues = new();
+        private double farmMapTotalEx;
+        private double farmSessionTotalEx;
+        private long farmSessionCombatMs;
+        private long farmLastTickMs;
         private readonly Dictionary<string, long> ownedAlvaStacks = new(StringComparer.OrdinalIgnoreCase);
         private readonly FlipLedger flipLedger = new();
         private string copiedToastText = string.Empty;
@@ -317,6 +324,12 @@ namespace LootValue
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
             ImGui.Checkbox("Play sound + toast on valuable drop (>= HighlightMinEx)", ref this.Settings.PlaySoundOnValuableDrop);
+            ImGui.Checkbox("Show Farm Pace Mini-Chip (Ex/Map & Div/h)", ref this.Settings.ShowFarmPaceHud);
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Reset Session##FarmPace"))
+            {
+                this.ResetFarmSession();
+            }
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
             if (this.Settings.HighlightValuableBases)
@@ -623,6 +636,8 @@ namespace LootValue
                 this.runestones.Draw(this.Settings);
             }
 
+            this.UpdateAndDrawFarmPaceChip(gameFocused);
+
             drawSw.Stop();
             this.lastDrawMs = drawSw.Elapsed.TotalMilliseconds;
             if (this.lastDrawMs > this.peakDrawMs)
@@ -653,6 +668,11 @@ namespace LootValue
                 bool highlight;
                 if (this.TryPriceItem(item, out var valueEx, out var priceLabel) && valueEx >= this.Settings.MinValueEx)
                 {
+                    if (valueEx >= 1.0)
+                    {
+                        this.RecordFarmDrop(area.AreaHash, entity.Id, valueEx);
+                    }
+
                     highlight = valueEx >= this.Settings.HighlightMinEx;
                     color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
                     label = priceLabel;
@@ -679,6 +699,11 @@ namespace LootValue
                     highlight = true;
                     color = baseTag.Value.Color;
                     label = baseTag.Value.Tag;
+                    if (baseTag.Value.IsJackpot)
+                    {
+                        this.cachedOffScreenDrops.Add((entity.Id, render, baseTag.Value.Tag, 999.0));
+                        this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, baseTag.Value.Tag);
+                    }
                 }
                 else
                 {
@@ -952,13 +977,19 @@ namespace LootValue
                 var item = ReadFreshItem(worldItem.ItemEntityAddress);
                 if (item == null) continue;
 
-                if (this.Settings.ShowOffScreenLootArrows &&
-                    entity.TryGetComponent<Render>(out var dropRender) &&
-                    this.TryPriceItem(item, out var dropEx, out var dropLabel) &&
-                    dropEx >= this.Settings.HighlightMinEx)
+                var hasDropRender = entity.TryGetComponent<Render>(out var dropRender);
+                if (this.TryPriceItem(item, out var dropEx, out var dropLabel))
                 {
-                    this.cachedOffScreenDrops.Add((entity.Id, dropRender, dropLabel, dropEx));
-                    this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, dropLabel);
+                    if (dropEx >= 1.0)
+                    {
+                        this.RecordFarmDrop(area.AreaHash, entity.Id, dropEx);
+                    }
+
+                    if (this.Settings.ShowOffScreenLootArrows && hasDropRender && dropEx >= this.Settings.HighlightMinEx)
+                    {
+                        this.cachedOffScreenDrops.Add((entity.Id, dropRender!, dropLabel, dropEx));
+                        this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, dropLabel);
+                    }
                 }
 
                 if (item.TryGetComponent<Base>(out var baseComp) && !string.IsNullOrWhiteSpace(baseComp.BaseItemName))
@@ -978,6 +1009,15 @@ namespace LootValue
                              baseTag != null)
                     {
                         this.groundSpecialTags[trimmedBaseName] = (baseTag.Value.Tag, baseTag.Value.Color);
+                        if (baseTag.Value.IsJackpot)
+                        {
+                            if (this.Settings.ShowOffScreenLootArrows && hasDropRender)
+                            {
+                                this.cachedOffScreenDrops.Add((entity.Id, dropRender!, baseTag.Value.Tag, 999.0));
+                            }
+
+                            this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, baseTag.Value.Tag);
+                        }
                     }
                 }
 
@@ -1239,6 +1279,118 @@ namespace LootValue
                 ImGui.PopStyleColor();
                 ImGui.End();
             }
+        }
+
+        private void ResetFarmSession()
+        {
+            this.farmMapDropValues.Clear();
+            this.farmMapTotalEx = 0;
+            this.farmSessionTotalEx = 0;
+            this.farmSessionCombatMs = 0;
+            this.farmMapStartMs = Environment.TickCount64;
+            this.farmLastTickMs = this.farmMapStartMs;
+        }
+
+        private void RecordFarmDrop(string? areaHash, uint entityId, double valueEx)
+        {
+            if (valueEx < 1.0)
+            {
+                return;
+            }
+
+            var world = Core.States.InGameStateObject.CurrentWorldInstance;
+            if (world == null || world.AreaDetails.IsTown || world.AreaDetails.IsHideout)
+            {
+                return;
+            }
+
+            var key = areaHash ?? string.Empty;
+            if (!string.Equals(this.farmAreaHash, key, StringComparison.Ordinal))
+            {
+                this.farmAreaHash = key;
+                this.farmMapDropValues.Clear();
+                this.farmMapTotalEx = 0;
+                this.farmMapStartMs = Environment.TickCount64;
+            }
+
+            if (this.farmMapDropValues.TryGetValue(entityId, out var prev))
+            {
+                if (valueEx > prev)
+                {
+                    var delta = valueEx - prev;
+                    this.farmMapDropValues[entityId] = valueEx;
+                    this.farmMapTotalEx += delta;
+                    this.farmSessionTotalEx += delta;
+                }
+            }
+            else
+            {
+                this.farmMapDropValues[entityId] = valueEx;
+                this.farmMapTotalEx += valueEx;
+                this.farmSessionTotalEx += valueEx;
+            }
+        }
+
+        private void UpdateAndDrawFarmPaceChip(bool gameFocused)
+        {
+            var nowMs = Environment.TickCount64;
+            var world = Core.States.InGameStateObject.CurrentWorldInstance;
+            var area = Core.States.InGameStateObject.CurrentAreaInstance;
+            var inCombatArea = world != null && world.Address != IntPtr.Zero &&
+                               !world.AreaDetails.IsTown && !world.AreaDetails.IsHideout;
+
+            if (inCombatArea)
+            {
+                var currentHash = area.AreaHash ?? string.Empty;
+                if (!string.Equals(this.farmAreaHash, currentHash, StringComparison.Ordinal))
+                {
+                    this.farmAreaHash = currentHash;
+                    this.farmMapDropValues.Clear();
+                    this.farmMapTotalEx = 0;
+                    this.farmMapStartMs = nowMs;
+                }
+                else if (this.farmMapStartMs == 0)
+                {
+                    this.farmMapStartMs = nowMs;
+                }
+
+                if (this.farmLastTickMs > 0 && nowMs > this.farmLastTickMs)
+                {
+                    var dt = nowMs - this.farmLastTickMs;
+                    if (dt < 5000)
+                    {
+                        this.farmSessionCombatMs += dt;
+                    }
+                }
+            }
+
+            this.farmLastTickMs = nowMs;
+
+            if (!gameFocused ||
+                !this.Settings.ShowFarmPaceHud ||
+                Core.IsInHeavyCombat ||
+                (!inCombatArea && this.farmSessionTotalEx <= 0))
+            {
+                return;
+            }
+
+            var mapSec = this.farmMapStartMs > 0 ? Math.Max(0, (nowMs - this.farmMapStartMs) / 1000) : 0;
+            var mapMin = mapSec / 60;
+            var mapRemSec = mapSec % 60;
+            var divRate = PoeNinjaPriceFetcher.DivineToExaltedRate > 1.0 ? PoeNinjaPriceFetcher.DivineToExaltedRate : 80.0;
+            var sessionDiv = this.farmSessionTotalEx / divRate;
+            var hours = this.farmSessionCombatMs / 3600000.0;
+            var divPerHour = hours >= (10.0 / 3600.0) ? sessionDiv / hours : 0.0;
+            var text = $"Mapa: {mapMin}m{mapRemSec:00}s | +{this.farmMapTotalEx:0} ex | Sessao: {sessionDiv:0.0} Div ({divPerHour:0.0} Div/h)";
+
+            var viewport = ImGui.GetMainViewport();
+            var bg = ImGui.GetBackgroundDrawList();
+            var size = ImGui.CalcTextSize(text);
+            var min = new Vector2(viewport.WorkPos.X + 14f, viewport.WorkPos.Y + viewport.WorkSize.Y - size.Y - 22f);
+            var max = new Vector2(min.X + size.X + 16f, min.Y + size.Y + 8f);
+            bg.AddRectFilled(min, max, 0xCC0D1117u, 5f);
+            bg.AddRect(min, max, 0xAA00D7FFu, 5f, ImDrawFlags.None, 1.2f);
+            bg.AddText(new Vector2(min.X + 8f, min.Y + 4f), 0xFFE8F4FFu, text);
         }
 
         private void DrawAngeFillToast()
@@ -2442,8 +2594,16 @@ namespace LootValue
                     foreground.AddText(font, fontSize, position, 0xFFFFFFFFu, $"E: {slot.ItemAddress.ToInt64():X}");
                 }
 
-                var isSteal = pulseSteals &&
-                              (slot.ValueEx >= 20.0 || (!string.IsNullOrEmpty(slot.BadgeText) && slot.BorderColor != 0));
+                var isJackpotSlot = !string.IsNullOrEmpty(slot.BadgeText) &&
+                                    slot.BadgeText.StartsWith("★ ", StringComparison.Ordinal) &&
+                                    (slot.BadgeText.Contains("JACKPOT", StringComparison.Ordinal) ||
+                                     slot.BadgeText.Contains("QUAL", StringComparison.Ordinal) ||
+                                     slot.BadgeText.Contains("EXCEPTIONAL", StringComparison.Ordinal) ||
+                                     slot.BadgeText.Contains("T4 RARE", StringComparison.Ordinal) ||
+                                     slot.BadgeText.Contains("T5 RARE", StringComparison.Ordinal) ||
+                                     slot.BadgeText.Contains("FRACTURED", StringComparison.Ordinal));
+                var isSteal = isJackpotSlot || (pulseSteals &&
+                              (slot.ValueEx >= 20.0 || (!string.IsNullOrEmpty(slot.BadgeText) && slot.BorderColor != 0)));
                 if (isSteal && !hidePrices)
                 {
                     foreground.AddRect(position + new Vector2(1f, 1f), position + slot.Size - new Vector2(1f, 1f), stealGold, 3f, ImDrawFlags.None, 2.5f);

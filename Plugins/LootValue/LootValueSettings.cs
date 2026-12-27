@@ -66,6 +66,9 @@ namespace LootValue
         /// <summary>Play a sound chime and show a brief toast when a high-value drop (>= HighlightMinEx) spawns.</summary>
         public bool PlaySoundOnValuableDrop = true;
 
+        /// <summary>Show a compact bottom-left Farm Pace chip (Ex/Map and live Div/h).</summary>
+        public bool ShowFarmPaceHud = true;
+
         /// <summary>Allow Alt+D on a hovered stash/inventory/Ritual item to price-check directly on the PoE2 Trade API.</summary>
         public bool EnableTradePriceCheck = true;
 
