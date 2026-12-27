@@ -71,6 +71,7 @@ namespace LootValue
         private MethodInfo? readIntPtrMethod;
         private readonly HashSet<string> groundTagNames = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, (string Tag, uint Color)> groundSpecialTags = new(StringComparer.OrdinalIgnoreCase);
+        private readonly List<(uint EntityId, Render Render, string Label, double ValueEx)> cachedOffScreenDrops = new();
         private SlotScanReport leftSlotReport = new(IntPtr.Zero);
         private SlotScanReport rightSlotReport = new(IntPtr.Zero);
         private SlotScanReport ritualSlotReport = new(IntPtr.Zero);
@@ -184,6 +185,7 @@ namespace LootValue
             this.readIntPtrMethod = null;
             this.groundTagNames.Clear();
             this.groundSpecialTags.Clear();
+            this.cachedOffScreenDrops.Clear();
             this.cachedLeftSlots.Clear();
             this.cachedRightSlots.Clear();
             this.cachedRitualSlots.Clear();
@@ -236,6 +238,7 @@ namespace LootValue
             }
 
             ImGui.Checkbox("Ritual EV Calculator (Ex/1k Tribute)", ref this.Settings.ShowRitualEvCalculator);
+            ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
             ImGui.Separator();
             ImGui.Text(this.PluginText.T("section.runestones", "Runestones"));
             ImGui.Checkbox(this.PluginText.Label("settings.show_runestone_labels", "Show price on each Runeshape line", "LootValueShowRunestoneLabels"), ref this.Settings.ShowRunestoneLabels);
@@ -432,6 +435,11 @@ namespace LootValue
                 this.DrawLabels();
             }
 
+            if (this.Settings.ShowOverlay && this.Settings.ShowOffScreenLootArrows)
+            {
+                this.DrawOffScreenLootArrows();
+            }
+
             if (this.Settings.ShowStashOverlay || this.Settings.ShowInventoryOverlay ||
                 this.Settings.ShowRitualOverlay || this.Settings.ShowSlotDebugInfo)
             {
@@ -451,6 +459,7 @@ namespace LootValue
         private void RecomputeLabels()
         {
             this.cachedLabels.Clear();
+            this.cachedOffScreenDrops.Clear();
 
             var area = Core.States.InGameStateObject.CurrentAreaInstance;
             foreach (var entity in area.AwakeEntities.Values)
@@ -471,6 +480,10 @@ namespace LootValue
                     highlight = valueEx >= this.Settings.HighlightMinEx;
                     color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
                     label = priceLabel;
+                    if (highlight)
+                    {
+                        this.cachedOffScreenDrops.Add((entity.Id, render, priceLabel, valueEx));
+                    }
                 }
                 else if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
                 {
@@ -732,12 +745,21 @@ namespace LootValue
         {
             this.groundTagNames.Clear();
             this.groundSpecialTags.Clear();
+            this.cachedOffScreenDrops.Clear();
             var area = Core.States.InGameStateObject.CurrentAreaInstance;
             foreach (var entity in area.AwakeEntities.Values)
             {
                 if (!entity.TryGetComponent<WorldItem>(out var worldItem) || worldItem.ItemEntityAddress == IntPtr.Zero) continue;
                 var item = ReadFreshItem(worldItem.ItemEntityAddress);
                 if (item == null) continue;
+
+                if (this.Settings.ShowOffScreenLootArrows &&
+                    entity.TryGetComponent<Render>(out var dropRender) &&
+                    this.TryPriceItem(item, out var dropEx, out var dropLabel) &&
+                    dropEx >= this.Settings.HighlightMinEx)
+                {
+                    this.cachedOffScreenDrops.Add((entity.Id, dropRender, dropLabel, dropEx));
+                }
 
                 if (item.TryGetComponent<Base>(out var baseComp) && !string.IsNullOrWhiteSpace(baseComp.BaseItemName))
                 {
@@ -1432,6 +1454,62 @@ namespace LootValue
             this.DrawValueLabel(fg, font, baseSize, new Vector2(panelPos.X + 12f, panelPos.Y + 6f), text, color, highlight);
         }
 
+        private void DrawOffScreenLootArrows()
+        {
+            if (this.cachedOffScreenDrops.Count == 0) return;
+
+            var inGame = Core.States.InGameStateObject;
+            var world = inGame.CurrentWorldInstance;
+            var area = inGame.CurrentAreaInstance;
+            if (world == null || world.Address == IntPtr.Zero ||
+                !area.Player.TryGetComponent<Render>(out var playerRender)) return;
+
+            var winSize = Core.Process.WindowArea.Size;
+            var vpW = (float)winSize.Width;
+            var vpH = (float)winSize.Height;
+            if (vpW <= 120f || vpH <= 120f) return;
+
+            var center = new Vector2(vpW * 0.5f, vpH * 0.5f);
+            var playerGrid = new Vector2(playerRender.GridPosition.X, playerRender.GridPosition.Y);
+            var fg = ImGui.GetBackgroundDrawList();
+            var font = ImGui.GetFont();
+            var baseSize = ImGui.GetFontSize();
+            const float margin = 52f;
+
+            foreach (var (_, render, label, _) in this.cachedOffScreenDrops)
+            {
+                var screen = world.WorldToScreen(render.WorldPosition, render.TerrainHeight);
+                var onScreen = screen != Vector2.Zero &&
+                               screen.X >= 12f && screen.X <= vpW - 12f &&
+                               screen.Y >= 12f && screen.Y <= vpH - 12f;
+                if (onScreen) continue;
+
+                var itemGrid = new Vector2(render.GridPosition.X, render.GridPosition.Y);
+                var dist = (int)MathF.Round(Vector2.Distance(playerGrid, itemGrid));
+                var dir = screen != Vector2.Zero ? (screen - center) : (itemGrid - playerGrid);
+                if (dir.LengthSquared() < 1f) continue;
+                dir = Vector2.Normalize(dir);
+
+                var tx = dir.X > 0.001f ? (vpW - margin - center.X) / dir.X : (dir.X < -0.001f ? (margin - center.X) / dir.X : float.MaxValue);
+                var ty = dir.Y > 0.001f ? (vpH - margin - center.Y) / dir.Y : (dir.Y < -0.001f ? (margin - center.Y) / dir.Y : float.MaxValue);
+                var t = Math.Max(0f, Math.Min(tx, ty));
+                var edge = center + (dir * t);
+
+                var perp = new Vector2(-dir.Y, dir.X);
+                var tip = edge + (dir * 12f);
+                var left = edge - (dir * 4f) + (perp * 7f);
+                var right = edge - (dir * 4f) - (perp * 7f);
+                fg.AddTriangleFilled(tip, left, right, 0xFF00D7FFu);
+
+                var pillText = $"{label} • {dist}m";
+                var textWidth = ImGui.CalcTextSize(pillText).X;
+                var pillPos = new Vector2(
+                    Math.Clamp(edge.X - (textWidth * 0.5f), 8f, vpW - textWidth - 8f),
+                    Math.Clamp(edge.Y - baseSize - 6f, 8f, vpH - baseSize - 8f));
+                this.DrawValueLabel(fg, font, baseSize, pillPos, pillText, 0xFF00D7FFu, true);
+            }
+        }
+
         private void DrawRitualEvPanel(IntPtr ritualGridAddress, Vector2 ritualPos, Vector2 ritualSize)
         {
             if (this.cachedRitualSlots.Count == 0 || !this.TryGetVisibleChildren(ritualGridAddress, out var tiles))
@@ -1452,10 +1530,11 @@ namespace LootValue
                 }
             }
 
+            var availableTribute = this.TryReadRitualBalance();
+            var candidates = new List<RitualCandidate>();
             SlotInfo bestBuy = default;
             var bestEv = -1.0;
             var bestBuyTribute = 0;
-
             SlotInfo bestDefer = default;
             var bestDeferEx = -1.0;
 
@@ -1471,6 +1550,7 @@ namespace LootValue
 
                 if (tributeByItem.TryGetValue(slot.ItemAddress, out var tribute) && tribute > 0)
                 {
+                    candidates.Add(new RitualCandidate(slot.ItemAddress, slot.ValueText, slot.ValueEx, tribute));
                     var evPer1k = (slot.ValueEx * 1000.0) / tribute;
                     if (evPer1k > bestEv)
                     {
@@ -1487,34 +1567,97 @@ namespace LootValue
             }
 
             var fg = ImGui.GetBackgroundDrawList();
-            if (bestEv > 0 && bestBuy.ItemAddress != IntPtr.Zero)
-            {
-                fg.AddRect(
-                    bestBuy.Position,
-                    bestBuy.Position + bestBuy.Size,
-                    0xFF44FF44u,
-                    2f,
-                    ImDrawFlags.None,
-                    3f);
-            }
-
-            var buyLine = bestEv > 0
-                ? $"Best Buy: {bestEv:0.0} ex/1k ({bestBuy.ValueText} / {bestBuyTribute} trib)"
-                : $"Best Buy: {bestDefer.ValueText} (tribute N/A)";
-            var deferLine = $"Best Defer: {bestDeferEx:0.#} ex";
-            var verdict = (bestDeferEx >= 5.0 || bestEv >= 2.0) ? "BUY / DEFER" : "REROLL OK";
-            var verdictColor = (bestDeferEx >= 5.0 || bestEv >= 2.0) ? 0xFF44FF44u : 0xFF44CCFFu;
-
-            var panelPos = new Vector2(ritualPos.X, Math.Max(4f, ritualPos.Y - 62f));
-            var panelWidth = Math.Max(260f, Math.Min(420f, ritualSize.X));
-            fg.AddRectFilled(panelPos, panelPos + new Vector2(panelWidth, 56f), 0xD8000000u, 5f);
-            fg.AddRect(panelPos, panelPos + new Vector2(panelWidth, 56f), verdictColor, 5f, ImDrawFlags.None, 1.5f);
-
             var font = ImGui.GetFont();
             var fontSize = ImGui.GetFontSize();
+
+            string buyLine;
+            string deferLine;
+            string verdict;
+            uint verdictColor;
+
+            if (availableTribute > 0 && candidates.Count > 0)
+            {
+                var plan = RitualKnapsackSolver.Solve(candidates, availableTribute);
+                var buyCount = 0;
+                var deferCount = 0;
+                var slotByAddr = new Dictionary<IntPtr, SlotInfo>(this.cachedRitualSlots.Count);
+                foreach (var s in this.cachedRitualSlots) slotByAddr[s.ItemAddress] = s;
+
+                foreach (var (item, action, _) in plan.Actions)
+                {
+                    if (!slotByAddr.TryGetValue(item.ItemAddress, out var target)) continue;
+                    var isBuy = action == RitualAction.Buy;
+                    if (isBuy) buyCount++;
+                    else deferCount++;
+                    var border = isBuy ? 0xFF44FF44u : 0xFFFFFF00u;
+                    var tag = isBuy ? "BUY" : "DEFER";
+                    fg.AddRect(target.Position, target.Position + target.Size, border, 2f, ImDrawFlags.None, 3f);
+                    fg.AddRectFilled(target.Position + new Vector2(2f, 2f), target.Position + new Vector2(44f, 18f), 0xD0000000u, 2f);
+                    fg.AddText(font, Math.Max(11f, fontSize * 0.78f), target.Position + new Vector2(5f, 3f), border, tag);
+                }
+
+                buyLine = $"Tribute {availableTribute} | Used {plan.TotalCost} | +{plan.TotalValueEx:0.#} ex";
+                deferLine = $"Plan: {buyCount} BUY, {deferCount} DEFER";
+                verdict = plan.TotalValueEx >= 5.0 ? "EXECUTE PLAN" : "REROLL OK";
+                verdictColor = plan.TotalValueEx >= 5.0 ? 0xFF44FF44u : 0xFF44CCFFu;
+            }
+            else
+            {
+                if (bestEv > 0 && bestBuy.ItemAddress != IntPtr.Zero)
+                {
+                    fg.AddRect(bestBuy.Position, bestBuy.Position + bestBuy.Size, 0xFF44FF44u, 2f, ImDrawFlags.None, 3f);
+                }
+
+                buyLine = bestEv > 0
+                    ? $"Best Buy: {bestEv:0.0} ex/1k ({bestBuy.ValueText} / {bestBuyTribute} trib)"
+                    : $"Best Buy: {bestDefer.ValueText} (tribute N/A)";
+                deferLine = $"Best Defer: {bestDeferEx:0.#} ex";
+                verdict = (bestDeferEx >= 5.0 || bestEv >= 2.0) ? "BUY / DEFER" : "REROLL OK";
+                verdictColor = (bestDeferEx >= 5.0 || bestEv >= 2.0) ? 0xFF44FF44u : 0xFF44CCFFu;
+            }
+
+            var panelPos = new Vector2(ritualPos.X, Math.Max(4f, ritualPos.Y - 62f));
+            var panelWidth = Math.Max(280f, Math.Min(440f, ritualSize.X));
+            fg.AddRectFilled(panelPos, panelPos + new Vector2(panelWidth, 56f), 0xD8000000u, 5f);
+            fg.AddRect(panelPos, panelPos + new Vector2(panelWidth, 56f), verdictColor, 5f, ImDrawFlags.None, 1.5f);
             fg.AddText(font, fontSize, panelPos + new Vector2(8f, 4f), 0xFFFFFFFFu, buyLine);
             fg.AddText(font, fontSize, panelPos + new Vector2(8f, 22f), 0xFFEEEEEEu, deferLine);
             fg.AddText(font, fontSize, panelPos + new Vector2(8f, 38f), verdictColor, $"Verdict: {verdict}");
+        }
+
+        private int TryReadRitualBalance()
+        {
+            var root = this.ResolveUiPath(Core.States.InGameStateObject.GameUi.Address, new[] { 80 });
+            if (root == IntPtr.Zero) return 0;
+
+            var queue = new Queue<(IntPtr Addr, int Depth)>();
+            var visited = new HashSet<IntPtr>();
+            queue.Enqueue((root, 0));
+
+            while (queue.Count > 0 && visited.Count < 80)
+            {
+                var (addr, depth) = queue.Dequeue();
+                if (addr == IntPtr.Zero || !visited.Add(addr) || depth > 3) continue;
+
+                var text = this.ReadUiElementText(addr);
+                if (!string.IsNullOrWhiteSpace(text) && !text.Contains('x', StringComparison.OrdinalIgnoreCase))
+                {
+                    var cleaned = text.Replace(",", string.Empty).Replace(".", string.Empty).Trim();
+                    if (cleaned.Length >= 3 && cleaned.Length <= 6 &&
+                        int.TryParse(cleaned, NumberStyles.None, CultureInfo.InvariantCulture, out var num) &&
+                        num is >= 100 and <= 50000)
+                    {
+                        return num;
+                    }
+                }
+
+                if (this.TryGetVisibleChildren(addr, out var kids))
+                {
+                    foreach (var kid in kids) queue.Enqueue((kid, depth + 1));
+                }
+            }
+
+            return 0;
         }
 
         private int TryReadTileTributeCost(IntPtr tileAddress)

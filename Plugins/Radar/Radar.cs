@@ -168,6 +168,8 @@ namespace Radar
                 ImGui.Checkbox("World line##GpsWorld", ref this.Settings.ShowGpsInWorld);
                 ImGui.SameLine();
                 ImGui.Checkbox("GPS HUD##GpsHud", ref this.Settings.ShowGpsHud);
+                ImGui.SameLine();
+                ImGui.TextDisabled($"({this.gpsRouter.LastDrawMs:0.00}/{this.gpsRouter.PeakDrawMs:0.00}ms)");
             }
             ImGui.Checkbox(this.PluginText.Label("settings.hide_background", "Hide Radar when game is in the background", "RadarHideBackground"), ref this.Settings.DrawWhenForeground);
             ImGui.Checkbox(this.PluginText.Label("settings.hide_paused", "Hide Radar when game is paused", "RadarHidePaused"), ref this.Settings.DrawWhenNotPaused);
@@ -455,10 +457,10 @@ namespace Radar
             var showGps = this.Settings.EnableMapGps && !areaDetails.IsHideout && !areaDetails.IsTown;
             if (showGps)
             {
-                this.gpsRouter.Update(currentAreaInstance, trackingPos, this.trackedNodes, this.Settings.ReachedPathDistance);
+                this.gpsRouter.Update(currentAreaInstance, trackingPos, this.trackedNodes, this.Settings.BossArenaTgts, this.Settings.ReachedPathDistance);
                 if (this.Settings.ShowGpsInWorld)
                 {
-                    this.gpsRouter.DrawInWorld(currentAreaInstance, trackingPos, trackingHeight, currentAreaInstance.GridHeightData);
+                    this.gpsRouter.DrawInWorld(currentAreaInstance, playerRender, trackingPos, trackingHeight, currentAreaInstance.GridHeightData);
                 }
 
                 if (this.Settings.ShowGpsHud)

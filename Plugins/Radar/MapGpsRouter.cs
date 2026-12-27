@@ -3,6 +3,7 @@ namespace Radar
     using System;
     using System.Collections.Concurrent;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.Linq;
     using System.Numerics;
     using System.Threading;
@@ -29,6 +30,11 @@ namespace Radar
         private int isComputing;
         private int generation;
 
+        internal double LastDrawMs { get; private set; }
+        internal double PeakDrawMs { get; private set; }
+
+        internal void ResetPeak() => this.PeakDrawMs = 0;
+
         internal void Reset()
         {
             Interlocked.Increment(ref this.generation);
@@ -42,6 +48,7 @@ namespace Radar
             AreaInstance area,
             Vector2 playerGrid,
             ConcurrentDictionary<string, (Vector2 gridPos, float height, string category, string iconKey)> trackedNodes,
+            IReadOnlyDictionary<string, string> bossArenaTgts,
             float reachedDistance)
         {
             if (area == null || area.Address == IntPtr.Zero)
@@ -126,6 +133,30 @@ namespace Radar
                 poiCount++;
             }
 
+            if (bossArenaTgts != null && bossArenaTgts.Count > 0 && area.TgtTilesLocations != null)
+            {
+                foreach (var bossTgt in bossArenaTgts)
+                {
+                    if (!area.TgtTilesLocations.TryGetValue(bossTgt.Key, out var locations))
+                    {
+                        continue;
+                    }
+
+                    foreach (var loc in locations)
+                    {
+                        var pos = new Vector2(loc.X, loc.Y);
+                        if (Vector2.Distance(playerGrid, pos) <= reachedDistance)
+                        {
+                            continue;
+                        }
+
+                        var h = SampleHeight(area.GridHeightData, pos, 0f);
+                        targets.Add(new GpsStop("BossArena", pos, h, true));
+                        poiCount++;
+                    }
+                }
+            }
+
             if (targets.Count == 0)
             {
                 Volatile.Write(
@@ -136,7 +167,8 @@ namespace Radar
             }
 
             var selected = targets
-                .OrderBy(t => Vector2.DistanceSquared(playerGrid, t.GridPos))
+                .OrderByDescending(t => t.IsBoss)
+                .ThenBy(t => Vector2.DistanceSquared(playerGrid, t.GridPos))
                 .Take(MaxStops)
                 .ToList();
             var doorOverrides = LineWalker.BuildDoorOverrideMap(area);
@@ -230,7 +262,12 @@ namespace Radar
             }
         }
 
-        internal void DrawInWorld(AreaInstance area, Vector2 playerGrid, float playerHeight, float[][] gridHeightData)
+        internal void DrawInWorld(
+            AreaInstance area,
+            Render playerRender,
+            Vector2 playerGrid,
+            float playerHeight,
+            float[][] gridHeightData)
         {
             var snap = Volatile.Read(ref this.snapshot);
             if (snap == null || snap.Leg1Path.Length < 2)
@@ -250,10 +287,24 @@ namespace Radar
                 return;
             }
 
+            var sw = Stopwatch.StartNew();
             var draw = ImGui.GetBackgroundDrawList();
-            var startIdx = FindNearestPathIndex(snap.Leg1Path, playerGrid);
+
+            // Splice directly from live player world position to the next waypoint ahead (60 FPS smooth).
+            var nearestIdx = FindNearestPathIndex(snap.Leg1Path, playerGrid);
+            var startIdx = nearestIdx;
+            if (nearestIdx + 1 < snap.Leg1Path.Length)
+            {
+                var segDir = snap.Leg1Path[nearestIdx + 1] - snap.Leg1Path[nearestIdx];
+                var fromWp = playerGrid - snap.Leg1Path[nearestIdx];
+                if (Vector2.Dot(fromWp, segDir) > 0f)
+                {
+                    startIdx = nearestIdx + 1;
+                }
+            }
+
             var endIdx = Math.Min(snap.Leg1Path.Length, startIdx + 10);
-            var prev = Vector2.Zero;
+            var prev = world.WorldToScreen(playerRender.WorldPosition, playerHeight);
             var lastValid = Vector2.Zero;
             var prevValid = Vector2.Zero;
 
@@ -271,18 +322,25 @@ namespace Radar
 
                 if (prev != Vector2.Zero)
                 {
-                    draw.AddLine(prev, s, 0xAAFFFF00u, 3.0f);
+                    draw.AddLine(prev, s, 0xCCFFFF00u, 3.0f);
                     prevValid = prev;
                     lastValid = s;
                 }
 
-                draw.AddCircleFilled(s, 3.0f, 0xCC44FF44u);
+                draw.AddCircleFilled(s, 3.2f, 0xDD44FF44u);
                 prev = s;
             }
 
             if (prevValid != Vector2.Zero && lastValid != Vector2.Zero)
             {
                 DrawArrowHead(draw, prevValid, lastValid, 0xFF44FF44u, 11f);
+            }
+
+            sw.Stop();
+            this.LastDrawMs = sw.Elapsed.TotalMilliseconds;
+            if (this.LastDrawMs > this.PeakDrawMs)
+            {
+                this.PeakDrawMs = this.LastDrawMs;
             }
         }
 
@@ -351,7 +409,6 @@ namespace Radar
                 current = chosen.GridPos;
             }
 
-            // 2-opt refinement for shorter total tour distance.
             var improved = true;
             var passes = 0;
             while (improved && passes++ < 8 && route.Count >= 3)

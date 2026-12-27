@@ -48,6 +48,9 @@ namespace LootValue
         /// <summary>Show Ritual EV calculator (Best Buy / Best Defer / Reroll verdict) above the Ritual reward grid.</summary>
         public bool ShowRitualEvCalculator = true;
 
+        /// <summary>Show directional edge arrows for high-value drops (>= HighlightMinEx) off-screen.</summary>
+        public bool ShowOffScreenLootArrows = true;
+
         /// <summary>Draw a price at the right edge of each open Runeshape Combinations row, and on the map.</summary>
         public bool ShowRunestoneLabels = true;
 

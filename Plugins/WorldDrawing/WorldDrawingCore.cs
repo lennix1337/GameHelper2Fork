@@ -6,6 +6,7 @@ namespace WorldDrawing
 {
     using System;
     using System.Collections.Generic;
+    using System.Diagnostics;
     using System.IO;
     using System.Numerics;
     using Coroutine;
@@ -20,7 +21,7 @@ namespace WorldDrawing
     using Newtonsoft.Json;
 
     /// <summary>
-    /// <see cref="WorldDrawingCore"/> plugin — Boss & Threat Dodge Predictor.
+    /// <see cref="WorldDrawingCore"/> plugin — Boss & Threat Dodge Predictor v2.
     /// </summary>
     public sealed class WorldDrawingCore : PCore<WorldDrawingSettings>
     {
@@ -34,20 +35,65 @@ namespace WorldDrawing
             "Projectile", "Beam", "Wave", "Arrow", "Ball",
         };
 
+        private static readonly string[] HeavyAnimKeywords =
+        {
+            "Slam", "Nova", "Beam", "Cleave", "Charge", "Leap", "Channel", "Meteor",
+            "Comet", "Earthquake", "Sunder", "Execute", "Volcano", "Boss", "Breath",
+            "Cone", "Blast", "Storm", "Explosion", "Stomp", "Sweep", "Crash", "Descent", "Epic",
+        };
+
+        private static readonly bool[] HeavyAnimLookup = BuildHeavyAnimLookup();
+
         private readonly Dictionary<uint, Vector2> prevEntityWorldPos = new();
         private readonly Dictionary<uint, long> hazardFirstSeenMs = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
         private ActiveCoroutine? onAreaChangeCoroutine;
+        private double lastDrawMs;
+        private double peakDrawMs;
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
+
+        private static bool[] BuildHeavyAnimLookup()
+        {
+            var max = 0;
+            foreach (var v in Enum.GetValues<Animation>())
+            {
+                if ((int)v > max && (int)v < 4096) max = (int)v;
+            }
+
+            var table = new bool[max + 1];
+            foreach (var v in Enum.GetValues<Animation>())
+            {
+                var idx = (int)v;
+                if (idx < 0 || idx >= table.Length) continue;
+                var name = v.ToString();
+                if (ContainsAny(name, HeavyAnimKeywords))
+                {
+                    table[idx] = true;
+                }
+            }
+
+            return table;
+        }
+
+        private static bool IsHeavyTelegraphAnimation(Animation anim)
+        {
+            var idx = (int)anim;
+            return idx >= 0 && idx < HeavyAnimLookup.Length && HeavyAnimLookup[idx];
+        }
 
         /// <inheritdoc/>
         public override void DrawSettings()
         {
             ImGui.Checkbox("Enable Boss & Threat Dodge Predictor", ref this.Settings.EnableDodgePredictor);
             ImGui.Checkbox("Show Volatile / On-Death hazard circles & age", ref this.Settings.ShowVolatileTimers);
-            ImGui.Checkbox("Show Boss/Rare telegraphs & projectile lines", ref this.Settings.ShowThreatTelegraphs);
-            ImGui.Checkbox("Suggest nearest walkable safe dodge spot", ref this.Settings.ShowSafeSpotSuggestion);
+            ImGui.Checkbox("Show heavy Boss/Rare telegraphs & projectile lines", ref this.Settings.ShowThreatTelegraphs);
+            ImGui.Checkbox("Suggest nearest walkable LoS safe dodge spot", ref this.Settings.ShowSafeSpotSuggestion);
             ImGui.SliderFloat("Threat scan radius (grid)", ref this.Settings.ThreatScanRadius, 40f, 150f, "%.0f");
+            ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
+            if (ImGui.SmallButton("Reset perf peak##WdPerf"))
+            {
+                this.peakDrawMs = 0;
+            }
         }
 
         /// <inheritdoc/>
@@ -82,6 +128,7 @@ namespace WorldDrawing
                 return;
             }
 
+            var sw = Stopwatch.StartNew();
             var playerGrid = new Vector2(playerRender.GridPosition.X, playerRender.GridPosition.Y);
             var playerWorld = new Vector2(playerRender.WorldPosition.X, playerRender.WorldPosition.Y);
             var playerHeight = playerRender.TerrainHeight;
@@ -163,11 +210,8 @@ namespace WorldDrawing
                     omp.Rarity >= Rarity.Rare &&
                     entity.TryGetComponent<Actor>(out var actor))
                 {
-                    var isThreatAnim = actor.Animation is not (
-                        Animation.Idle or Animation.Run or Animation.FixedRun or
-                        Animation.IdleRelaxed or Animation.Death or Animation.TakeHit);
                     var dist = MathF.Sqrt(distSq);
-                    if (isThreatAnim && dist <= 55f)
+                    if (IsHeavyTelegraphAnimation(actor.Animation) && dist <= 60f)
                     {
                         var dirWorld = vel.LengthSquared() > 25f
                             ? Vector2.Normalize(vel)
@@ -178,9 +222,9 @@ namespace WorldDrawing
                         }
 
                         var perpWorld = new Vector2(-dirWorld.Y, dirWorld.X);
-                        var reachWorld = Math.Max(28f * worldToGrid, dist * worldToGrid * 0.9f);
+                        var reachWorld = Math.Max(30f * worldToGrid, dist * worldToGrid * 0.95f);
                         var endWorld = entityWorld + (dirWorld * reachWorld);
-                        var halfWidth = 10f * worldToGrid;
+                        var halfWidth = 11f * worldToGrid;
 
                         var leftEnd = world.WorldToScreen(
                             new StdTuple3D<float> { X = endWorld.X + (perpWorld.X * halfWidth), Y = endWorld.Y + (perpWorld.Y * halfWidth), Z = 0f },
@@ -191,11 +235,11 @@ namespace WorldDrawing
 
                         if (entityScreen != Vector2.Zero && leftEnd != Vector2.Zero && rightEnd != Vector2.Zero)
                         {
-                            draw.AddTriangleFilled(entityScreen, leftEnd, rightEnd, 0x380000FFu);
-                            draw.AddLine(entityScreen, leftEnd, 0xDD3333FFu, 2.0f);
-                            draw.AddLine(entityScreen, rightEnd, 0xDD3333FFu, 2.0f);
-                            draw.AddLine(leftEnd, rightEnd, 0xDD3333FFu, 1.5f);
-                            draw.AddText(entityScreen - new Vector2(24f, 34f), 0xFF4444FFu, "!DODGE");
+                            draw.AddTriangleFilled(entityScreen, leftEnd, rightEnd, 0x420000FFu);
+                            draw.AddLine(entityScreen, leftEnd, 0xEE3333FFu, 2.2f);
+                            draw.AddLine(entityScreen, rightEnd, 0xEE3333FFu, 2.2f);
+                            draw.AddLine(leftEnd, rightEnd, 0xEE3333FFu, 1.8f);
+                            draw.AddText(entityScreen - new Vector2(36f, 34f), 0xFF4444FFu, $"!{actor.Animation}");
                         }
 
                         var midDangerGrid = (entityGrid + (endWorld / worldToGrid)) * 0.5f;
@@ -228,7 +272,7 @@ namespace WorldDrawing
                 var immediateDanger = false;
                 foreach (var dz in this.activeDangerZones)
                 {
-                    if (Vector2.Distance(playerGrid, dz.GridPos) <= 20f)
+                    if (Vector2.Distance(playerGrid, dz.GridPos) <= 22f)
                     {
                         immediateDanger = true;
                         break;
@@ -268,6 +312,13 @@ namespace WorldDrawing
                     this.prevEntityWorldPos.Remove(id);
                     this.hazardFirstSeenMs.Remove(id);
                 }
+            }
+
+            sw.Stop();
+            this.lastDrawMs = sw.Elapsed.TotalMilliseconds;
+            if (this.lastDrawMs > this.peakDrawMs)
+            {
+                this.peakDrawMs = this.lastDrawMs;
             }
         }
 
@@ -326,16 +377,17 @@ namespace WorldDrawing
             List<(Vector2 GridPos, float Radius)> dangerZones)
         {
             const float candidateRadius = 22f;
+            const int directions = 12;
             Vector2? best = null;
             var bestScore = -1f;
             var walkable = area.GridWalkableData;
             var bytesPerRow = area.TerrainMetadata.BytesPerRow;
 
-            for (var i = 0; i < 8; i++)
+            for (var i = 0; i < directions; i++)
             {
-                var angle = (MathF.PI * 2f * i) / 8f;
+                var angle = (MathF.PI * 2f * i) / directions;
                 var candidate = playerGrid + new Vector2(MathF.Cos(angle) * candidateRadius, MathF.Sin(angle) * candidateRadius);
-                if (!IsGridWalkable(walkable, bytesPerRow, (int)MathF.Round(candidate.X), (int)MathF.Round(candidate.Y)))
+                if (!IsLineClear(walkable, bytesPerRow, playerGrid, candidate))
                 {
                     continue;
                 }
@@ -360,15 +412,60 @@ namespace WorldDrawing
             return best;
         }
 
-        private static bool IsGridWalkable(byte[] walkable, int bytesPerRow, int x, int y)
+        private static bool IsLineClear(byte[] walkable, int bytesPerRow, Vector2 start, Vector2 end)
         {
-            if (walkable == null || walkable.Length == 0 || bytesPerRow <= 0 || x < 0 || y < 0)
+            if (walkable == null || walkable.Length == 0 || bytesPerRow <= 0)
             {
                 return true;
             }
 
+            var x0 = (int)MathF.Round(start.X);
+            var y0 = (int)MathF.Round(start.Y);
+            var x1 = (int)MathF.Round(end.X);
+            var y1 = (int)MathF.Round(end.Y);
+
+            var dx = Math.Abs(x1 - x0);
+            var dy = Math.Abs(y1 - y0);
+            var sx = x0 < x1 ? 1 : -1;
+            var sy = y0 < y1 ? 1 : -1;
+            var err = dx - dy;
+
+            while (true)
+            {
+                if (!IsGridWalkable(walkable, bytesPerRow, x0, y0))
+                {
+                    return false;
+                }
+
+                if (x0 == x1 && y0 == y1)
+                {
+                    return true;
+                }
+
+                var e2 = err * 2;
+                if (e2 > -dy)
+                {
+                    err -= dy;
+                    x0 += sx;
+                }
+
+                if (e2 < dx)
+                {
+                    err += dx;
+                    y0 += sy;
+                }
+            }
+        }
+
+        private static bool IsGridWalkable(byte[] walkable, int bytesPerRow, int x, int y)
+        {
+            if (walkable == null || walkable.Length == 0 || bytesPerRow <= 0 || x < 0 || y < 0 || x >= bytesPerRow * 2)
+            {
+                return false;
+            }
+
             var byteIndex = (y * bytesPerRow) + (x >> 1);
-            if (byteIndex < 0 || byteIndex >= walkable.Length)
+            if ((uint)byteIndex >= (uint)walkable.Length)
             {
                 return false;
             }
