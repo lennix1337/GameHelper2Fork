@@ -9,7 +9,9 @@
 #>
 param(
     [string]$ExePath = 'C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2\PathOfExile.exe',
-    [string]$RepoRoot = 'E:\Projetos\GameHelper2Fork'
+    [string]$RepoRoot = 'E:\Projetos\GameHelper2Fork',
+    [switch]$AutoFix,
+    [switch]$Rebuild
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,17 +57,50 @@ function Normalize-Hex {
     return $Val.ToLowerInvariant()
 }
 
+function Set-GameOffsetInFile {
+    param([string]$RelPath, [string]$Field, [string]$NewHex)
+    $full = Join-Path $RepoRoot $RelPath
+    if (-not (Test-Path $full)) {
+        throw "GameOffsets file not found for AutoFix: $full"
+    }
+    $text = [System.IO.File]::ReadAllText($full)
+    $normHex = '0x{0:X}' -f [Convert]::ToInt64($NewHex, 16)
+
+    $fieldPat = "(\[FieldOffset\()0x[0-9a-fA-F]+(\)\]\s+public\s+[^\s;]+\s+$([regex]::Escape($Field))\s*;)"
+    $constPat = "((?:public|internal|private)\s+const\s+int\s+$([regex]::Escape($Field))\s*=\s*)0x[0-9a-fA-F]+(\s*;)"
+
+    $updated = $text
+    if ($text -match $fieldPat) {
+        $updated = [regex]::Replace($text, $fieldPat, "`${1}$normHex`${2}", 1)
+    }
+    elseif ($text -match $constPat) {
+        $updated = [regex]::Replace($text, $constPat, "`${1}$normHex`${2}", 1)
+    }
+    else {
+        throw "Could not patch offset '$Field' in $RelPath"
+    }
+
+    if ($updated -ne $text) {
+        [System.IO.File]::WriteAllText($full, $updated)
+        $fileCache[$full] = $updated
+        return $true
+    }
+    return $false
+}
+
 function Add-OffsetCheck {
     param([string]$Group, [string]$Field, [string]$RelPath, [string]$SourceField, [string]$Found)
     $expected = Normalize-Hex (Get-GameOffsetExpected -RelPath $RelPath -Field $SourceField)
     $normFnd = if ([string]::IsNullOrEmpty($Found)) { 'NOT_FOUND' } else { Normalize-Hex $Found }
     $status = if ($expected -eq $normFnd) { 'PASS' } else { 'DRIFTED' }
     $results.Add([pscustomobject]@{
-        Group    = $Group
-        Field    = $Field
-        Expected = $expected
-        Found    = $normFnd
-        Status   = $status
+        Group       = $Group
+        Field       = $Field
+        Expected    = $expected
+        Found       = $normFnd
+        Status      = $status
+        RelPath     = $RelPath
+        SourceField = $SourceField
     })
 }
 
@@ -439,12 +474,57 @@ Add-OffsetCheck 'Positioned' 'EntitySize' 'GameOffsets\Objects\Components\Positi
 Add-OffsetCheck 'Positioned' 'Rotation'   'GameOffsets\Objects\Components\Positioned.cs' 'Rotation'   $posRotOff
 
 Write-Host ""
-$results | Format-Table -AutoSize | Out-String | Write-Host
+$results | Select-Object Group, Field, Expected, Found, Status | Format-Table -AutoSize | Out-String | Write-Host
 
 $drifted = @($results | Where-Object { $_.Status -ne 'PASS' })
 if ($drifted.Count -gt 0) {
+    if ($AutoFix) {
+        $patched = 0
+        $unfixed = 0
+        foreach ($row in $drifted) {
+            if ($row.Found -match '^0x[0-9a-fA-F]+$') {
+                $changed = Set-GameOffsetInFile -RelPath $row.RelPath -Field $row.SourceField -NewHex $row.Found
+                if ($changed) {
+                    $patched++
+                    Write-Host "AUTO-FIXED: $($row.Group).$($row.Field) $($row.Expected) -> $($row.Found) ($($row.RelPath))" -ForegroundColor Yellow
+                }
+            }
+            else {
+                $unfixed++
+                Write-Host "CANNOT AUTO-FIX (NOT_FOUND): $($row.Group).$($row.Field) ($($row.RelPath))" -ForegroundColor Red
+            }
+        }
+
+        if ($Rebuild -and $patched -gt 0) {
+            Write-Host "Rebuilding GameOverlay.sln (Release)..." -ForegroundColor Cyan
+            $sln = Join-Path $RepoRoot 'GameOverlay.sln'
+            & dotnet build $sln -c Release --nologo
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "FAILED: Rebuild after AutoFix returned exit code $LASTEXITCODE." -ForegroundColor Red
+                exit $LASTEXITCODE
+            }
+        }
+
+        if ($unfixed -gt 0) {
+            Write-Host "FAILED: $unfixed offset(s) could not be resolved automatically." -ForegroundColor Red
+            exit 1
+        }
+
+        Write-Host "AUTO-FIX COMPLETE: patched $patched offset(s) cleanly." -ForegroundColor Green
+        exit 0
+    }
+
     Write-Host "FAILED: $($drifted.Count) offset(s) drifted or not found." -ForegroundColor Red
     exit 1
+}
+
+if ($Rebuild) {
+    Write-Host "All offsets already PASS; running requested Release build..." -ForegroundColor Cyan
+    $sln = Join-Path $RepoRoot 'GameOverlay.sln'
+    & dotnet build $sln -c Release --nologo
+    if ($LASTEXITCODE -ne 0) {
+        exit $LASTEXITCODE
+    }
 }
 
 Write-Host "ALL $($results.Count) OFFSETS PASSED." -ForegroundColor Green
