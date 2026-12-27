@@ -1252,7 +1252,7 @@ namespace Radar
                     !isDeliriumShardBoss &&
                     entityValue.TryGetComponent<MinimapIcon>(out nativeMmIcon) &&
                     nativeMmIcon.IsActiveOnMinimap() &&
-                    ShouldDrawNativeMinimapIcon(nativeMmIcon.IconName!))
+                    RadarOverlayHelpers.ShouldDrawNativeMinimapIcon(nativeMmIcon.IconName!))
                 {
                     hasNativeMinimapFallback = true;
                 }
@@ -1290,39 +1290,22 @@ namespace Radar
                 if (hasAreaTransitionLabel && areaTrans?.DestinationName is { Length: > 0 } destName)
                 {
                     var label = $"→ {destName}";
-                    var isImportant = IsImportantAreaDestination(destName, areaTrans.DestinationId);
+                    var isImportant = RadarOverlayHelpers.IsImportantAreaDestination(destName, areaTrans.DestinationId);
                     var color = isImportant
                         ? new Vector4(1f, 215f / 255f, 64f / 255f, 1f)
                         : new Vector4(90f / 255f, 225f / 255f, 1f, 1f);
                     var colU32 = ImGui.ColorConvertFloat4ToU32(color);
-                    fgDraw.AddCircleFilled(screenPos, 5f, ImGuiHelper.Color(0, 0, 0, 220));
-                    fgDraw.AddCircleFilled(screenPos, 3.8f, colU32);
-                    var textHalf = this.GetTextHalfSize(label);
-                    var pillMin = new Vector2(screenPos.X + 7f, screenPos.Y - textHalf.Y - 1f);
-                    var pillMax = new Vector2(pillMin.X + (textHalf.X * 2f) + 6f, pillMin.Y + (textHalf.Y * 2f) + 2f);
-                    fgDraw.AddRectFilled(pillMin, pillMax, ImGuiHelper.Color(12, 14, 18, 220), 3f);
-                    fgDraw.AddRect(pillMin, pillMax, colU32, 3f, ImDrawFlags.None, 1f);
-                    fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(pillMin.X + 3f, pillMin.Y + 1f), colU32, label);
+                    RadarOverlayHelpers.DrawDottedLabeledPill(fgDraw, screenPos, label, this.GetTextHalfSize(label), colU32);
                     continue;
                 }
 
                 if (hasNativeMinimapFallback && nativeMmIcon?.IconName is { Length: > 0 } rawIconName)
                 {
-                    var label = FormatNativeMinimapIconLabel(rawIconName);
-                    var color = GetNativeMinimapIconColor(rawIconName);
+                    var label = RadarOverlayHelpers.FormatNativeMinimapIconLabel(rawIconName);
+                    var color = RadarOverlayHelpers.GetNativeMinimapIconColor(rawIconName);
                     var colU32 = ImGui.ColorConvertFloat4ToU32(color);
-                    fgDraw.AddCircleFilled(screenPos, 5f, ImGuiHelper.Color(0, 0, 0, 220));
-                    fgDraw.AddCircleFilled(screenPos, 3.8f, colU32);
-                    if (!string.IsNullOrEmpty(label))
-                    {
-                        var textHalf = this.GetTextHalfSize(label);
-                        var pillMin = new Vector2(screenPos.X + 7f, screenPos.Y - textHalf.Y - 1f);
-                        var pillMax = new Vector2(pillMin.X + (textHalf.X * 2f) + 6f, pillMin.Y + (textHalf.Y * 2f) + 2f);
-                        fgDraw.AddRectFilled(pillMin, pillMax, ImGuiHelper.Color(12, 14, 18, 215), 3f);
-                        fgDraw.AddRect(pillMin, pillMax, colU32, 3f, ImDrawFlags.None, 1f);
-                        fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(pillMin.X + 3f, pillMin.Y + 1f), colU32, label);
-                    }
-
+                    var textHalf = string.IsNullOrEmpty(label) ? Vector2.Zero : this.GetTextHalfSize(label);
+                    RadarOverlayHelpers.DrawDottedLabeledPill(fgDraw, screenPos, label, textHalf, colU32);
                     continue;
                 }
 
@@ -1445,13 +1428,12 @@ namespace Radar
                                 if (entityValue.TryGetComponent<Chest>(out var sbChest) &&
                                     !string.IsNullOrEmpty(sbChest.ChestDisplayName))
                                 {
-                                    var sbCol = ImGuiHelper.Color(255, 215, 64, 255);
-                                    var sbHalf = this.GetTextHalfSize(sbChest.ChestDisplayName);
-                                    var sbMin = new Vector2(screenPos.X + 8f, screenPos.Y - sbHalf.Y - 1f);
-                                    var sbMax = new Vector2(sbMin.X + (sbHalf.X * 2f) + 6f, sbMin.Y + (sbHalf.Y * 2f) + 2f);
-                                    fgDraw.AddRectFilled(sbMin, sbMax, ImGuiHelper.Color(12, 14, 18, 220), 3f);
-                                    fgDraw.AddRect(sbMin, sbMax, sbCol, 3f, ImDrawFlags.None, 1f);
-                                    fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(sbMin.X + 3f, sbMin.Y + 1f), sbCol, sbChest.ChestDisplayName);
+                                    RadarOverlayHelpers.DrawLabeledPill(
+                                        fgDraw,
+                                        screenPos,
+                                        sbChest.ChestDisplayName,
+                                        this.GetTextHalfSize(sbChest.ChestDisplayName),
+                                        ImGuiHelper.Color(255, 215, 64, 255));
                                 }
 
                                 break;
@@ -1471,12 +1453,12 @@ namespace Radar
                             var shrineCol = shrineComp.IsHighValue
                                 ? ImGuiHelper.Color(255, 215, 64, 255)
                                 : ImGuiHelper.Color(110, 230, 255, 255);
-                            var sTextHalf = this.GetTextHalfSize(shrineComp.DisplayName);
-                            var sPillMin = new Vector2(screenPos.X + 8f, screenPos.Y - sTextHalf.Y - 1f);
-                            var sPillMax = new Vector2(sPillMin.X + (sTextHalf.X * 2f) + 6f, sPillMin.Y + (sTextHalf.Y * 2f) + 2f);
-                            fgDraw.AddRectFilled(sPillMin, sPillMax, ImGuiHelper.Color(12, 14, 18, 215), 3f);
-                            fgDraw.AddRect(sPillMin, sPillMax, shrineCol, 3f, ImDrawFlags.None, 1f);
-                            fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(sPillMin.X + 3f, sPillMin.Y + 1f), shrineCol, shrineComp.DisplayName);
+                            RadarOverlayHelpers.DrawLabeledPill(
+                                fgDraw,
+                                screenPos,
+                                shrineComp.DisplayName,
+                                this.GetTextHalfSize(shrineComp.DisplayName),
+                                shrineCol);
                         }
 
                         break;
@@ -3040,129 +3022,6 @@ namespace Radar
                 Core.Process.WindowArea.Width / 2f,
                 Core.Process.WindowArea.Height / 2f);
             return Vector2.Distance(screenPos, screenCenter) > 35f;
-        }
-
-        private static readonly string[] ImportantAreaKeywords =
-        {
-            "Boss", "Arena", "Vaal", "Citadel", "Vault", "Trial", "Sanctum", "Pinnacle"
-        };
-
-        private static bool IsImportantAreaDestination(string name, string? id)
-        {
-            foreach (var kw in ImportantAreaKeywords)
-            {
-                if (name.Contains(kw, StringComparison.OrdinalIgnoreCase) ||
-                    (!string.IsNullOrEmpty(id) && id.Contains(kw, StringComparison.OrdinalIgnoreCase)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private static readonly string[] IgnoredMinimapIconSubstrings =
-        {
-            "Player", "Party", "Minion", "NPC", "Vendor", "Stash", "Guild",
-            "Waypoint", "Checkpoint", "Portal", "Town", "Hideout", "Quest",
-            "Door", "Entrance", "Exit", "Arrow", "Flag", "Arena", "CraftBench", "Salvage"
-        };
-
-        private static readonly string[] GoldMinimapIconSubstrings =
-        {
-            "Boss", "Unique", "Vault", "Reward", "Strongbox", "Chest", "Divine", "Currency", "Logbook"
-        };
-
-        private static readonly string[] PurpleMinimapIconSubstrings =
-        {
-            "Breach", "Ritual", "Delirium", "Expedition", "Abyss", "Essence",
-            "Vaal", "Incursion", "Ultimatum", "Sanctum", "Azmeri", "Spirit", "Mirror"
-        };
-
-        private static readonly string[] MinimapIconPrefixesToTrim =
-        {
-            "RewardChest", "MinimapIcon", "League", "Icon"
-        };
-
-        private static bool ShouldDrawNativeMinimapIcon(string iconName)
-        {
-            if (string.IsNullOrWhiteSpace(iconName))
-            {
-                return false;
-            }
-
-            foreach (var ignored in IgnoredMinimapIconSubstrings)
-            {
-                if (iconName.Contains(ignored, StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        private static string FormatNativeMinimapIconLabel(string iconName)
-        {
-            var trimmed = iconName.Trim();
-            foreach (var prefix in MinimapIconPrefixesToTrim)
-            {
-                if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && trimmed.Length > prefix.Length)
-                {
-                    trimmed = trimmed.Substring(prefix.Length);
-                }
-            }
-
-            var sb = new System.Text.StringBuilder(trimmed.Length + 4);
-            for (var i = 0; i < trimmed.Length; i++)
-            {
-                var c = trimmed[i];
-                if (c == '_' || c == '-')
-                {
-                    if (sb.Length > 0 && sb[^1] != ' ')
-                    {
-                        sb.Append(' ');
-                    }
-
-                    continue;
-                }
-
-                if (i > 0 && char.IsUpper(c) && char.IsLower(trimmed[i - 1]) && sb.Length > 0 && sb[^1] != ' ')
-                {
-                    sb.Append(' ');
-                }
-
-                sb.Append(c);
-            }
-
-            var result = sb.ToString().Trim();
-            if (result.Length > 14)
-            {
-                result = result.Substring(0, 14).TrimEnd();
-            }
-
-            return result;
-        }
-
-        private static Vector4 GetNativeMinimapIconColor(string iconName)
-        {
-            foreach (var kw in GoldMinimapIconSubstrings)
-            {
-                if (iconName.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                {
-                    return new Vector4(1f, 215f / 255f, 64f / 255f, 1f);
-                }
-            }
-
-            foreach (var kw in PurpleMinimapIconSubstrings)
-            {
-                if (iconName.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                {
-                    return new Vector4(200f / 255f, 110f / 255f, 1f, 1f);
-                }
-            }
-
-            return new Vector4(90f / 255f, 225f / 255f, 1f, 1f);
         }
     }
 }

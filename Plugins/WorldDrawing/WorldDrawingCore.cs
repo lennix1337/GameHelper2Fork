@@ -17,6 +17,7 @@ namespace WorldDrawing
     using GameHelper.RemoteEnums.Entity;
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
+    using GameHelper.Utils;
     using GameOffsets.Natives;
     using ImGuiNET;
     using Newtonsoft.Json;
@@ -26,24 +27,10 @@ namespace WorldDrawing
     /// </summary>
     public sealed class WorldDrawingCore : PCore<WorldDrawingSettings>
     {
-        private static readonly string[] HazardKeywords =
-        {
-            "Volatile", "OnDeath", "BloodGlobule", "Detonate", "Meteor", "Mortar", "GroundEffect",
-        };
-
         private static readonly string[] ProjectileKeywords =
         {
             "Projectile", "Beam", "Wave", "Arrow", "Ball",
         };
-
-        private static readonly string[] HeavyAnimKeywords =
-        {
-            "Slam", "Nova", "Beam", "Cleave", "Charge", "Leap", "Channel", "Meteor",
-            "Comet", "Earthquake", "Sunder", "Execute", "Volcano", "Boss", "Breath",
-            "Cone", "Blast", "Storm", "Explosion", "Stomp", "Sweep", "Crash", "Descent", "Epic",
-        };
-
-        private static readonly bool[] HeavyAnimLookup = BuildHeavyAnimLookup();
 
         private readonly Dictionary<uint, (Vector2 Pos, Vector2 Vel, long Ms)> projectileTracks = new();
         private readonly Dictionary<uint, (Animation Anim, long StartMs)> activeCastStartMs = new();
@@ -59,35 +46,6 @@ namespace WorldDrawing
         private double lastDrawMs;
         private double peakDrawMs;
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
-
-        private static bool[] BuildHeavyAnimLookup()
-        {
-            var max = 0;
-            foreach (var v in Enum.GetValues<Animation>())
-            {
-                if ((int)v > max && (int)v < 4096) max = (int)v;
-            }
-
-            var table = new bool[max + 1];
-            foreach (var v in Enum.GetValues<Animation>())
-            {
-                var idx = (int)v;
-                if (idx < 0 || idx >= table.Length) continue;
-                var name = v.ToString();
-                if (ContainsAny(name, HeavyAnimKeywords))
-                {
-                    table[idx] = true;
-                }
-            }
-
-            return table;
-        }
-
-        private static bool IsHeavyTelegraphAnimation(Animation anim)
-        {
-            var idx = (int)anim;
-            return idx >= 0 && idx < HeavyAnimLookup.Length && HeavyAnimLookup[idx];
-        }
 
         /// <inheritdoc/>
         public override void DrawSettings()
@@ -309,7 +267,7 @@ namespace WorldDrawing
                 {
                     var dist = MathF.Sqrt(distSq);
                     var isBoss = omp.Rarity == Rarity.Unique;
-                    var isHeavy = IsHeavyTelegraphAnimation(actor.Animation);
+                    var isHeavy = CombatThreatClassifier.IsHeavyTelegraphAnimation(actor.Animation);
                     var castElapsedSec = 0f;
                     if (isHeavy)
                     {
@@ -583,7 +541,7 @@ namespace WorldDrawing
         }
 
         private static bool IsHazardEntity(Entity entity, string path) =>
-            entity.TryGetComponent<DiesAfterTime>(out _) || ContainsAny(path, HazardKeywords);
+            entity.TryGetComponent<DiesAfterTime>(out _) || CombatThreatClassifier.IsHazardPath(path);
 
         private static bool ContainsAny(string text, string[] keywords)
         {

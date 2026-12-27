@@ -79,7 +79,8 @@ namespace GameHelper.RemoteObjects.Components
                     var idPtr = reader.ReadMemory<IntPtr>(data.ShrineDatRowPtr);
                     if (idPtr != IntPtr.Zero && (long)idPtr > 0x10000)
                     {
-                        var id = TryReadUtf16(idPtr);
+                        var raw = reader.ReadUnicodeString(idPtr);
+                        var id = raw.Length == 0 ? null : raw;
                         if (!string.Equals(id, this.ShrineId, StringComparison.Ordinal))
                         {
                             this.ShrineId = id;
@@ -93,20 +94,6 @@ namespace GameHelper.RemoteObjects.Components
                     // Transient pointer during unload/zone transition.
                 }
             }
-        }
-
-        private static string? TryReadUtf16(IntPtr address)
-        {
-            var bytes = Core.Process.Handle.ReadMemoryArray<byte>(address, 256);
-            for (var i = 0; i < bytes.Length - 1; i += 2)
-            {
-                if (bytes[i] == 0 && bytes[i + 1] == 0)
-                {
-                    return i == 0 ? null : Encoding.Unicode.GetString(bytes, 0, i);
-                }
-            }
-
-            return null;
         }
 
         private static string? FormatShrineName(string? raw)

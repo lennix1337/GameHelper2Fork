@@ -5,7 +5,6 @@
 namespace GameHelper.RemoteObjects.Components
 {
     using System;
-    using System.Text;
     using GameOffsets.Objects.Components;
     using ImGuiNET;
 
@@ -88,7 +87,8 @@ namespace GameHelper.RemoteObjects.Components
                         var idPtr = reader.ReadMemory<IntPtr>(dataInternal.ChestDatRowPtr);
                         if (idPtr != IntPtr.Zero && (long)idPtr > 0x10000)
                         {
-                            var rawId = TryReadUtf16(idPtr);
+                            var raw = reader.ReadUnicodeString(idPtr);
+                            var rawId = raw.Length == 0 ? null : raw;
                             this.ChestDatId = rawId;
                             this.ChestDisplayName = FormatChestName(rawId);
                         }
@@ -99,20 +99,6 @@ namespace GameHelper.RemoteObjects.Components
                     }
                 }
             }
-        }
-
-        private static string? TryReadUtf16(IntPtr address)
-        {
-            var bytes = Core.Process.Handle.ReadMemoryArray<byte>(address, 256);
-            for (var i = 0; i < bytes.Length - 1; i += 2)
-            {
-                if (bytes[i] == 0 && bytes[i + 1] == 0)
-                {
-                    return i == 0 ? null : Encoding.Unicode.GetString(bytes, 0, i);
-                }
-            }
-
-            return null;
         }
 
         private static string? FormatChestName(string? raw)

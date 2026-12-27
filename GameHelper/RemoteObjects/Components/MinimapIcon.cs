@@ -87,29 +87,6 @@ namespace GameHelper.RemoteObjects.Components
             ImGui.Text($"Icon Name: {this.IconName ?? "(none)"} | Hidden: {this.IsHiddenNow()} | Complete: {this.IsEncounterComplete()}");
         }
 
-        private string? TryReadUtf16String(IntPtr address)
-        {
-            try
-            {
-                var reader = Core.Process.Handle;
-                var bytes = reader.ReadMemoryArray<byte>(address, 512);
-                for (var i = 0; i < bytes.Length - 1; i += 2)
-                {
-                    if (bytes[i] == 0 && bytes[i + 1] == 0)
-                    {
-                        if (i == 0) return null;
-                        return System.Text.Encoding.Unicode.GetString(bytes, 0, i);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[MinimapIcon.TryReadUtf16String] {address.ToInt64():X}: {ex.Message}");
-            }
-
-            return null;
-        }
-
         /// <inheritdoc/>
         protected override void UpdateData(bool hasAddressChanged)
         {
@@ -128,7 +105,8 @@ namespace GameHelper.RemoteObjects.Components
                     var namePtr = reader.ReadMemory<IntPtr>(ptr20);
                     if (namePtr != IntPtr.Zero && (long)namePtr > 0x10000)
                     {
-                        this.IconName = this.TryReadUtf16String(namePtr);
+                        var raw = reader.ReadUnicodeString(namePtr);
+                        this.IconName = raw.Length == 0 ? null : raw;
                     }
                 }
             }

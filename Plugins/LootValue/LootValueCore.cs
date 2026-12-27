@@ -81,20 +81,7 @@ namespace LootValue
         private string lastDropAlertAreaHash = string.Empty;
         private string dropToastText = string.Empty;
         private long dropToastUntilMs;
-        private string farmAreaHash = string.Empty;
-        private long farmMapStartMs;
-        private readonly Dictionary<uint, double> farmMapDropValues = new();
-        private double farmMapTotalEx;
-        private double farmSessionTotalEx;
-        private long farmSessionCombatMs;
-        private long farmLastTickMs;
-        private uint farmLastGold;
-        private long farmGoldGained;
-        private bool farmHasGoldStart;
-        private int farmLastXp;
-        private int farmLastLevel;
-        private long farmXpGained;
-        private bool farmHasXpStart;
+        private readonly FarmPaceTracker farmPace = new();
         private readonly Dictionary<string, long> ownedAlvaStacks = new(StringComparer.OrdinalIgnoreCase);
         private readonly FlipLedger flipLedger = new();
         private string copiedToastText = string.Empty;
@@ -335,7 +322,7 @@ namespace LootValue
             ImGui.SameLine();
             if (ImGui.SmallButton("Reset Session##FarmPace"))
             {
-                this.ResetFarmSession();
+                this.farmPace.Reset();
             }
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
@@ -643,7 +630,7 @@ namespace LootValue
                 this.runestones.Draw(this.Settings);
             }
 
-            this.UpdateAndDrawFarmPaceChip(gameFocused);
+            this.farmPace.UpdateAndDraw(gameFocused, this.Settings.ShowFarmPaceHud);
 
             drawSw.Stop();
             this.lastDrawMs = drawSw.Elapsed.TotalMilliseconds;
@@ -670,54 +657,31 @@ namespace LootValue
                 var item = ReadFreshItem(worldItem.ItemEntityAddress);
                 if (item == null) continue;
 
-                string label;
-                uint color;
-                bool highlight;
-                if (this.TryPriceItem(item, out var valueEx, out var priceLabel) && valueEx >= this.Settings.MinValueEx)
+                var pricedOk = this.TryPriceItem(item, out var valueEx, out var priceLabel);
+                if (pricedOk && valueEx >= 1.0)
                 {
-                    if (valueEx >= 1.0)
-                    {
-                        this.RecordFarmDrop(area.AreaHash, entity.Id, valueEx);
-                    }
+                    this.farmPace.RecordDrop(area.AreaHash, entity.Id, valueEx);
+                }
 
-                    highlight = valueEx >= this.Settings.HighlightMinEx;
-                    color = ImGui.ColorConvertFloat4ToU32(highlight ? this.Settings.HighlightColor : this.Settings.TextColor);
-                    label = priceLabel;
-                    if (highlight)
-                    {
-                        this.cachedOffScreenDrops.Add((entity.Id, render, priceLabel, valueEx));
-                        this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, priceLabel);
-                    }
-                }
-                else if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
-                {
-                    highlight = true;
-                    color = 0xFF00D7FFu;
-                    label = tabletTag;
-                }
-                else if (this.Settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
-                {
-                    highlight = true;
-                    color = logEval.BadgeColor;
-                    label = logEval.Badge;
-                }
-                else if (this.Settings.HighlightValuableBases && BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag && baseTag != null)
-                {
-                    highlight = true;
-                    color = baseTag.Value.Color;
-                    label = baseTag.Value.Tag;
-                    if (baseTag.Value.IsJackpot)
-                    {
-                        this.cachedOffScreenDrops.Add((entity.Id, render, baseTag.Value.Tag, 999.0));
-                        this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, baseTag.Value.Tag);
-                    }
-                }
-                else
+                var classified = ItemValuationPipeline.ClassifyGroundItem(item, this.Settings, pricedOk, valueEx, priceLabel);
+                if (classified == null)
                 {
                     continue;
                 }
 
-                this.cachedLabels.Add(new LootLabel(entity.Id, render, label, color, highlight));
+                var res = classified.Value;
+                if (res.IsPriced && res.IsHighlight)
+                {
+                    this.cachedOffScreenDrops.Add((entity.Id, render, res.Label, res.ValueEx));
+                    this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, res.Label);
+                }
+                else if (res.IsJackpot)
+                {
+                    this.cachedOffScreenDrops.Add((entity.Id, render, res.Label, 999.0));
+                    this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, res.Label);
+                }
+
+                this.cachedLabels.Add(new LootLabel(entity.Id, render, res.Label, res.Color, res.IsHighlight));
             }
 
             // Drop tracker state for items no longer present (picked up / left the area).
@@ -985,11 +949,12 @@ namespace LootValue
                 if (item == null) continue;
 
                 var hasDropRender = entity.TryGetComponent<Render>(out var dropRender);
-                if (this.TryPriceItem(item, out var dropEx, out var dropLabel))
+                var pricedOk = this.TryPriceItem(item, out var dropEx, out var dropLabel);
+                if (pricedOk)
                 {
                     if (dropEx >= 1.0)
                     {
-                        this.RecordFarmDrop(area.AreaHash, entity.Id, dropEx);
+                        this.farmPace.RecordDrop(area.AreaHash, entity.Id, dropEx);
                     }
 
                     if (this.Settings.ShowOffScreenLootArrows && hasDropRender && dropEx >= this.Settings.HighlightMinEx)
@@ -1003,27 +968,19 @@ namespace LootValue
                 {
                     var trimmedBaseName = baseComp.BaseItemName.Trim();
                     this.groundTagNames.Add(trimmedBaseName);
-                    if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
+                    var special = ItemValuationPipeline.ClassifyGroundItem(item, this.Settings, false, 0, string.Empty);
+                    if (special != null)
                     {
-                        this.groundSpecialTags[trimmedBaseName] = (tabletTag, 0xFF00D7FFu);
-                    }
-                    else if (this.Settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
-                    {
-                        this.groundSpecialTags[trimmedBaseName] = (logEval.Badge, logEval.BadgeColor);
-                    }
-                    else if (this.Settings.HighlightValuableBases &&
-                             BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag &&
-                             baseTag != null)
-                    {
-                        this.groundSpecialTags[trimmedBaseName] = (baseTag.Value.Tag, baseTag.Value.Color);
-                        if (baseTag.Value.IsJackpot)
+                        var sr = special.Value;
+                        this.groundSpecialTags[trimmedBaseName] = (sr.Label, sr.Color);
+                        if (sr.IsJackpot)
                         {
                             if (this.Settings.ShowOffScreenLootArrows && hasDropRender)
                             {
-                                this.cachedOffScreenDrops.Add((entity.Id, dropRender!, baseTag.Value.Tag, 999.0));
+                                this.cachedOffScreenDrops.Add((entity.Id, dropRender!, sr.Label, 999.0));
                             }
 
-                            this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, baseTag.Value.Tag);
+                            this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, sr.Label);
                         }
                     }
                 }
@@ -1286,177 +1243,6 @@ namespace LootValue
                 ImGui.PopStyleColor();
                 ImGui.End();
             }
-        }
-
-        private void ResetFarmSession()
-        {
-            this.farmMapDropValues.Clear();
-            this.farmMapTotalEx = 0;
-            this.farmSessionTotalEx = 0;
-            this.farmSessionCombatMs = 0;
-            this.farmGoldGained = 0;
-            this.farmHasGoldStart = false;
-            this.farmXpGained = 0;
-            this.farmHasXpStart = false;
-            this.farmMapStartMs = Environment.TickCount64;
-            this.farmLastTickMs = this.farmMapStartMs;
-        }
-
-        private void RecordFarmDrop(string? areaHash, uint entityId, double valueEx)
-        {
-            if (valueEx < 1.0)
-            {
-                return;
-            }
-
-            var world = Core.States.InGameStateObject.CurrentWorldInstance;
-            if (world == null || world.AreaDetails.IsTown || world.AreaDetails.IsHideout)
-            {
-                return;
-            }
-
-            var key = areaHash ?? string.Empty;
-            if (!string.Equals(this.farmAreaHash, key, StringComparison.Ordinal))
-            {
-                this.farmAreaHash = key;
-                this.farmMapDropValues.Clear();
-                this.farmMapTotalEx = 0;
-                this.farmMapStartMs = Environment.TickCount64;
-            }
-
-            if (this.farmMapDropValues.TryGetValue(entityId, out var prev))
-            {
-                if (valueEx > prev)
-                {
-                    var delta = valueEx - prev;
-                    this.farmMapDropValues[entityId] = valueEx;
-                    this.farmMapTotalEx += delta;
-                    this.farmSessionTotalEx += delta;
-                }
-            }
-            else
-            {
-                this.farmMapDropValues[entityId] = valueEx;
-                this.farmMapTotalEx += valueEx;
-                this.farmSessionTotalEx += valueEx;
-            }
-        }
-
-        private void UpdateAndDrawFarmPaceChip(bool gameFocused)
-        {
-            var nowMs = Environment.TickCount64;
-            var world = Core.States.InGameStateObject.CurrentWorldInstance;
-            var area = Core.States.InGameStateObject.CurrentAreaInstance;
-            var inCombatArea = world != null && world.Address != IntPtr.Zero &&
-                               !world.AreaDetails.IsTown && !world.AreaDetails.IsHideout;
-
-            if (inCombatArea)
-            {
-                var currentHash = area.AreaHash ?? string.Empty;
-                if (!string.Equals(this.farmAreaHash, currentHash, StringComparison.Ordinal))
-                {
-                    this.farmAreaHash = currentHash;
-                    this.farmMapDropValues.Clear();
-                    this.farmMapTotalEx = 0;
-                    this.farmMapStartMs = nowMs;
-                }
-                else if (this.farmMapStartMs == 0)
-                {
-                    this.farmMapStartMs = nowMs;
-                }
-
-                if (this.farmLastTickMs > 0 && nowMs > this.farmLastTickMs)
-                {
-                    var dt = nowMs - this.farmLastTickMs;
-                    if (dt < 5000)
-                    {
-                        this.farmSessionCombatMs += dt;
-                    }
-                }
-
-                if (area.Player.TryGetComponent<Player>(out var pComp))
-                {
-                    var curGold = pComp.ReadGoldNow();
-                    if (curGold > 0)
-                    {
-                        if (!this.farmHasGoldStart)
-                        {
-                            this.farmHasGoldStart = true;
-                            this.farmLastGold = curGold;
-                        }
-                        else if (curGold > this.farmLastGold)
-                        {
-                            this.farmGoldGained += (curGold - this.farmLastGold);
-                            this.farmLastGold = curGold;
-                        }
-                        else if (curGold < this.farmLastGold)
-                        {
-                            this.farmLastGold = curGold;
-                        }
-                    }
-
-                    if (pComp.Level > 0)
-                    {
-                        if (!this.farmHasXpStart || pComp.Level != this.farmLastLevel)
-                        {
-                            this.farmHasXpStart = true;
-                            this.farmLastLevel = pComp.Level;
-                            this.farmLastXp = pComp.Xp;
-                        }
-                        else if (pComp.Xp > this.farmLastXp)
-                        {
-                            this.farmXpGained += (pComp.Xp - this.farmLastXp);
-                            this.farmLastXp = pComp.Xp;
-                        }
-                    }
-                }
-            }
-
-            this.farmLastTickMs = nowMs;
-
-            if (!gameFocused ||
-                !this.Settings.ShowFarmPaceHud ||
-                Core.IsInHeavyCombat ||
-                (!inCombatArea && this.farmSessionTotalEx <= 0))
-            {
-                return;
-            }
-
-            var mapSec = this.farmMapStartMs > 0 ? Math.Max(0, (nowMs - this.farmMapStartMs) / 1000) : 0;
-            var mapMin = mapSec / 60;
-            var mapRemSec = mapSec % 60;
-            var divRate = PoeNinjaPriceFetcher.DivineToExaltedRate > 1.0 ? PoeNinjaPriceFetcher.DivineToExaltedRate : 80.0;
-            var sessionDiv = this.farmSessionTotalEx / divRate;
-            var hours = this.farmSessionCombatMs / 3600000.0;
-            var divPerHour = hours >= (10.0 / 3600.0) ? sessionDiv / hours : 0.0;
-            var text = $"Mapa: {mapMin}m{mapRemSec:00}s | +{this.farmMapTotalEx:0} ex | {divPerHour:0.0} Div/h";
-            if (hours >= (10.0 / 3600.0) && this.farmGoldGained > 0)
-            {
-                var goldPerHour = this.farmGoldGained / hours;
-                text += $" | Gold: {FormatCompactRate(goldPerHour)}/h";
-            }
-
-            if (hours >= (10.0 / 3600.0) && this.farmXpGained > 0)
-            {
-                var xpPerHour = this.farmXpGained / hours;
-                text += $" | XP: {FormatCompactRate(xpPerHour)}/h";
-            }
-
-            var viewport = ImGui.GetMainViewport();
-            var bg = ImGui.GetBackgroundDrawList();
-            var size = ImGui.CalcTextSize(text);
-            var min = new Vector2(viewport.WorkPos.X + 14f, viewport.WorkPos.Y + viewport.WorkSize.Y - size.Y - 22f);
-            var max = new Vector2(min.X + size.X + 16f, min.Y + size.Y + 8f);
-            bg.AddRectFilled(min, max, 0xCC0D1117u, 5f);
-            bg.AddRect(min, max, 0xAA00D7FFu, 5f, ImDrawFlags.None, 1.2f);
-            bg.AddText(new Vector2(min.X + 8f, min.Y + 4f), 0xFFE8F4FFu, text);
-        }
-
-        private static string FormatCompactRate(double value)
-        {
-            if (value >= 1_000_000.0) return $"{value / 1_000_000.0:0.0}M";
-            if (value >= 1_000.0) return $"{value / 1_000.0:0}k";
-            return $"{value:0}";
         }
 
         private void DrawAngeFillToast()
@@ -2340,38 +2126,13 @@ namespace LootValue
                 string? badgeText = null;
                 uint badgeColor = 0;
                 uint borderColor = 0;
-                if (waystoneWarn != null)
+                var (classifiedBadge, classifiedBadgeColor, classifiedBorderColor) =
+                    ItemValuationPipeline.ClassifySlotBadge(item, this.Settings, waystoneWarn, tabletTag);
+                if (classifiedBadge != null)
                 {
-                    badgeText = waystoneWarn;
-                    badgeColor = 0xFF4444FFu;
-                    borderColor = 0xCC3333FFu;
-                }
-                else if (tabletTag != null)
-                {
-                    badgeText = tabletTag;
-                    badgeColor = 0xFF00D7FFu;
-                    borderColor = 0xCC00D7FFu;
-                }
-                else if (this.Settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
-                {
-                    badgeText = logEval.Badge;
-                    badgeColor = logEval.BadgeColor;
-                    borderColor = logEval.BorderColor;
-                }
-                else if (this.Settings.EnableRareXRay &&
-                         RareItemEvaluator.Evaluate(item, this.Settings.RareXRayMinScore) is RareEvaluation rareEval)
-                {
-                    badgeText = rareEval.Badge;
-                    badgeColor = rareEval.BadgeColor;
-                    borderColor = rareEval.BorderColor;
-                }
-                else if (this.Settings.HighlightValuableBases &&
-                         BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag &&
-                         baseTag != null)
-                {
-                    badgeText = baseTag.Value.Tag;
-                    badgeColor = baseTag.Value.Color;
-                    borderColor = baseTag.Value.Border;
+                    badgeText = classifiedBadge;
+                    badgeColor = classifiedBadgeColor;
+                    borderColor = classifiedBorderColor;
                 }
 
                 if (valueText.Length == 0 && badgeText == null) continue;
@@ -2660,14 +2421,7 @@ namespace LootValue
                     foreground.AddText(font, fontSize, position, 0xFFFFFFFFu, $"E: {slot.ItemAddress.ToInt64():X}");
                 }
 
-                var isJackpotSlot = !string.IsNullOrEmpty(slot.BadgeText) &&
-                                    slot.BadgeText.StartsWith("★ ", StringComparison.Ordinal) &&
-                                    (slot.BadgeText.Contains("JACKPOT", StringComparison.Ordinal) ||
-                                     slot.BadgeText.Contains("QUAL", StringComparison.Ordinal) ||
-                                     slot.BadgeText.Contains("EXCEPTIONAL", StringComparison.Ordinal) ||
-                                     slot.BadgeText.Contains("T4 RARE", StringComparison.Ordinal) ||
-                                     slot.BadgeText.Contains("T5 RARE", StringComparison.Ordinal) ||
-                                     slot.BadgeText.Contains("FRACTURED", StringComparison.Ordinal));
+                var isJackpotSlot = ItemValuationPipeline.IsJackpotBadge(slot.BadgeText);
                 var isSteal = isJackpotSlot || (pulseSteals &&
                               (slot.ValueEx >= 20.0 || (!string.IsNullOrEmpty(slot.BadgeText) && slot.BorderColor != 0)));
                 if (isSteal && !hidePrices)
@@ -3934,23 +3688,7 @@ namespace LootValue
             return true;
         }
 
-        private static Item? ReadFreshItem(IntPtr itemAddress)
-        {
-            if (itemAddress == IntPtr.Zero) return null;
-            try
-            {
-                return Activator.CreateInstance(
-                    typeof(Item),
-                    BindingFlags.Instance | BindingFlags.NonPublic,
-                    null,
-                    new object[] { itemAddress },
-                    null) as Item;
-            }
-            catch
-            {
-                return null;
-            }
-        }
+        private static Item? ReadFreshItem(IntPtr itemAddress) => PluginMemoryAdapter.TryReadItem(itemAddress);
 
         // "Art/2DItems/.../Uniques/Deidbell.dds" -> "Deidbell".
         private static string ExtractArtBasename(string? artPath)

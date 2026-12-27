@@ -5,7 +5,6 @@
 namespace GameHelper.RemoteObjects.Components
 {
     using System;
-    using System.Text;
     using GameOffsets.Objects.Components;
     using GameOffsets.Objects.FilesStructures;
     using ImGuiNET;
@@ -67,12 +66,14 @@ namespace GameHelper.RemoteObjects.Components
                     var areaRow = reader.ReadMemory<WorldAreaDatOffsets>(data.WorldAreaDatRowPtr);
                     if (areaRow.IdPtr != IntPtr.Zero && (long)areaRow.IdPtr > 0x10000)
                     {
-                        this.DestinationId = TryReadUtf16(areaRow.IdPtr);
+                        var id = reader.ReadUnicodeString(areaRow.IdPtr);
+                        this.DestinationId = id.Length == 0 ? null : id;
                     }
 
                     if (areaRow.NamePtr != IntPtr.Zero && (long)areaRow.NamePtr > 0x10000)
                     {
-                        this.DestinationName = TryReadUtf16(areaRow.NamePtr);
+                        var name = reader.ReadUnicodeString(areaRow.NamePtr);
+                        this.DestinationName = name.Length == 0 ? null : name;
                     }
                 }
                 catch
@@ -80,20 +81,6 @@ namespace GameHelper.RemoteObjects.Components
                     // Transient pointer during unload/zone transition.
                 }
             }
-        }
-
-        private static string? TryReadUtf16(IntPtr address)
-        {
-            var bytes = Core.Process.Handle.ReadMemoryArray<byte>(address, 256);
-            for (var i = 0; i < bytes.Length - 1; i += 2)
-            {
-                if (bytes[i] == 0 && bytes[i + 1] == 0)
-                {
-                    return i == 0 ? null : Encoding.Unicode.GetString(bytes, 0, i);
-                }
-            }
-
-            return null;
         }
     }
 }

@@ -9,6 +9,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
+    using GameHelper.Utils;
     using System;
     using System.Collections.Generic;
     using System.Numerics;
@@ -19,20 +20,6 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
     /// </summary>
     public class NearbyMonsterInfo
     {
-        private static readonly string[] HazardKeywords =
-        {
-            "Volatile", "OnDeath", "BloodGlobule", "Detonate", "Meteor", "Mortar", "GroundEffect",
-        };
-
-        private static readonly string[] HeavyTelegraphKeywords =
-        {
-            "Slam", "Nova", "Beam", "Cleave", "Charge", "Leap", "Meteor", "Comet",
-            "Earthquake", "Sunder", "Execute", "Volcano", "Breath", "Cone", "Blast",
-            "Storm", "Explosion", "Stomp", "Sweep", "Crash", "Descent",
-        };
-
-        private static readonly bool[] HeavyTelegraphLookup = BuildHeavyTelegraphLookup();
-
         private readonly int[] smallCircleMonsterCount = { 0, 0, 0, 0 };
         private readonly int[] largeCircleMonsterCount = { 0, 0, 0, 0 };
         private readonly int[] smallCircleUndamageableCount = { 0, 0, 0, 0 };
@@ -64,7 +51,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
                     dat.HasValidTimer &&
                     dat.TimeLeft > 0.05f &&
                     dat.TimeLeft <= 0.45f &&
-                    IsHazardPath(entity.Path) &&
+                    CombatThreatClassifier.IsHazardPath(entity.Path) &&
                     entity.TryGetComponent<Render>(out var hazardRender))
                 {
                     var hazDist = Vector2.Distance(playerGrid, new Vector2(hazardRender.GridPosition.X, hazardRender.GridPosition.Y));
@@ -183,50 +170,6 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         /// <summary>Gets whether an immediate emergency dodge roll should fire.</summary>
         public bool PlayerInImmediateDanger => this.VolatileExplodingSoon || this.BossAimingAtPlayer;
 
-        private static bool[] BuildHeavyTelegraphLookup()
-        {
-            var max = 0;
-            foreach (var v in Enum.GetValues<Animation>())
-            {
-                if ((int)v > max && (int)v < 4096) max = (int)v;
-            }
-
-            var table = new bool[max + 1];
-            foreach (var v in Enum.GetValues<Animation>())
-            {
-                var idx = (int)v;
-                if (idx < 0 || idx >= table.Length) continue;
-                var name = v.ToString();
-                foreach (var kw in HeavyTelegraphKeywords)
-                {
-                    if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                    {
-                        table[idx] = true;
-                        break;
-                    }
-                }
-            }
-
-            return table;
-        }
-
-        private static bool IsHeavyTelegraph(Animation anim)
-        {
-            var idx = (int)anim;
-            return idx >= 0 && idx < HeavyTelegraphLookup.Length && HeavyTelegraphLookup[idx];
-        }
-
-        private static bool IsHazardPath(string? path)
-        {
-            if (string.IsNullOrEmpty(path)) return false;
-            foreach (var kw in HazardKeywords)
-            {
-                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase)) return true;
-            }
-
-            return false;
-        }
-
         /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching <paramref name="substring"/>.</summary>
         public bool HasNearbyBossBuff(string substring)
         {
@@ -251,7 +194,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
             if (hasPlayerGrid &&
                 entity.TryGetComponent<Actor>(out var actor) &&
                 actor.HasCurrentAction &&
-                IsHeavyTelegraph(actor.Animation))
+                CombatThreatClassifier.IsHeavyTelegraphAnimation(actor.Animation))
             {
                 var targetGrid = new Vector2(actor.ActionTargetGrid.X, actor.ActionTargetGrid.Y);
                 var radius = rarity == Rarity.Unique ? 15f : 11f;

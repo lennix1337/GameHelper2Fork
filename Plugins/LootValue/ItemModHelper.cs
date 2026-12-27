@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Reflection;
+using GameHelper.Plugin;
 using GameHelper.RemoteEnums;
 using GameHelper.RemoteObjects.Components;
 using GameHelper.RemoteObjects.States.InGameStateObjects;
@@ -29,27 +29,7 @@ namespace LootValue
             return lines;
         }
 
-        public static Item? ReadFreshItem(IntPtr itemAddress)
-        {
-            if (itemAddress == IntPtr.Zero)
-            {
-                return null;
-            }
-
-            try
-            {
-                return Activator.CreateInstance(
-                    typeof(Item),
-                    BindingFlags.Instance | BindingFlags.NonPublic,
-                    null,
-                    new object[] { itemAddress },
-                    null) as Item;
-            }
-            catch
-            {
-                return null;
-            }
-        }
+        public static Item? ReadFreshItem(IntPtr itemAddress) => PluginMemoryAdapter.TryReadItem(itemAddress);
 
         public static string? GetTabletHighlightTag(Item item)
         {
