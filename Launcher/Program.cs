@@ -39,7 +39,11 @@ namespace Launcher
             
                 var gameHelperPath = GameHelperTransformer.TransformGameHelperExecutable(gameHelperDir, gameHelperLoc, newName);
                 Console.WriteLine($"Starting GameHelper at '{gameHelperPath}'...");
-                Process.Start(gameHelperPath);
+                Process.Start(new ProcessStartInfo(gameHelperPath)
+                {
+                    WorkingDirectory = gameHelperDir,
+                    UseShellExecute = true,
+                });
             }
             catch (Exception ex)
             {

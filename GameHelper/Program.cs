@@ -19,6 +19,12 @@ namespace GameHelper
         /// </summary>
         private static async Task Main()
         {
+            var baseDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrEmpty(baseDir) && Directory.Exists(baseDir))
+            {
+                Directory.SetCurrentDirectory(baseDir);
+            }
+
             AppDomain.CurrentDomain.UnhandledException += (sender, exceptionArgs) =>
             {
                 var errorText = "Program exited with message:\n " + exceptionArgs.ExceptionObject;
