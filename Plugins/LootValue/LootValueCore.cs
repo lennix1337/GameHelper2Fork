@@ -2368,7 +2368,7 @@ namespace LootValue
                 this.cachedBulkMapSlots.Clear();
                 this.autoDetectedOrbs.Clear();
 
-                void ScanSlotList(IReadOnlyList<SlotInfo> slots, ScrollFrameState scroll, bool checkTrash)
+                void ScanSlotList(IReadOnlyList<SlotInfo> slots, ScrollFrameState scroll, IntPtr panelAddress, bool checkTrash)
                 {
                     foreach (var sl in slots)
                     {
@@ -2384,8 +2384,10 @@ namespace LootValue
                             this.cachedTrashSlots.Add(new TrashSlotCandidate(sl.ItemAddress, pos, sl.Size));
                         }
 
-                        var cx = winArea.Left + (int)MathF.Round(pos.X + (sl.Size.X * 0.5f));
-                        var cy = winArea.Top + (int)MathF.Round(pos.Y + (sl.Size.Y * 0.5f));
+                        var clientX = pos.X + (sl.Size.X * 0.5f);
+                        var clientY = pos.Y + (sl.Size.Y * 0.5f);
+                        var cx = winArea.Left + (int)MathF.Round(clientX);
+                        var cy = winArea.Top + (int)MathF.Round(clientY);
 
                         var orbKey = MatchCraftingOrbKey(it);
                         if (orbKey != null && !this.autoDetectedOrbs.ContainsKey(orbKey))
@@ -2400,13 +2402,13 @@ namespace LootValue
                             path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
                             baseName.Contains("Tablet", StringComparison.OrdinalIgnoreCase))
                         {
-                            this.cachedBulkMapSlots.Add(new BulkTargetSlot(sl.ItemAddress, cx, cy));
+                            this.cachedBulkMapSlots.Add(new BulkTargetSlot(sl.ItemAddress, panelAddress, cx, cy, clientX, clientY));
                         }
                     }
                 }
 
-                if (rightAddress != IntPtr.Zero) ScanSlotList(this.cachedRightSlots, rightScroll, checkTrash: true);
-                if (leftAddress != IntPtr.Zero) ScanSlotList(this.cachedLeftSlots, leftScroll, checkTrash: false);
+                if (rightAddress != IntPtr.Zero) ScanSlotList(this.cachedRightSlots, rightScroll, rightAddress, checkTrash: true);
+                if (leftAddress != IntPtr.Zero) ScanSlotList(this.cachedLeftSlots, leftScroll, leftAddress, checkTrash: false);
             }
 
             if (rightAddress != IntPtr.Zero && this.autoVendor.ShowTrashPreview)
@@ -2475,7 +2477,8 @@ namespace LootValue
                     this.bulkRoller.Start(
                         this.cachedBulkMapSlots,
                         mergedOrbs,
-                        this.Settings.DangerousMapModPatterns);
+                        this.Settings.DangerousMapModPatterns,
+                        this.ResolveLiveItemAddressAt);
                 }
             }
             ImGui.TextDisabled($"Roller: {this.bulkRoller.Status}");
@@ -2535,6 +2538,60 @@ namespace LootValue
                     PluginUiElementReflection.TryValidateItemAddress(itemAddress, out _, out _))
                 {
                     return candidate;
+                }
+            }
+
+            return IntPtr.Zero;
+        }
+
+        private IntPtr ResolveLiveItemAddressAt(IntPtr panelAddress, float clientX, float clientY)
+        {
+            if (panelAddress == IntPtr.Zero || this.readUiOffset == null ||
+                this.readStdVector == null || this.readIntPtr == null)
+            {
+                return IntPtr.Zero;
+            }
+
+            var queue = new Queue<(IntPtr Address, IntPtr Parent)>();
+            var visited = new HashSet<IntPtr>();
+            queue.Enqueue((panelAddress, IntPtr.Zero));
+
+            while (queue.Count > 0 && visited.Count < 5000)
+            {
+                var (element, parent) = queue.Dequeue();
+                if (element == IntPtr.Zero || !visited.Add(element)) continue;
+
+                var offset = this.readUiOffset(element);
+                if (!UiElementBaseFuncs.IsVisibleChecker(offset.Flags)) continue;
+
+                var children = this.readStdVector(offset.ChildrensPtr);
+                if (children != null)
+                {
+                    foreach (var child in children)
+                    {
+                        queue.Enqueue((child, element));
+                    }
+                }
+
+                var itemAddress = this.readIntPtr(element + UiElementItemAddressOffset);
+                if (itemAddress == IntPtr.Zero) continue;
+
+                if (!PluginUiElementReflection.TryGetAbsoluteRect(element, out var pos, out var size)) continue;
+                if (parent != IntPtr.Zero &&
+                    PluginUiElementReflection.TryGetAbsoluteRect(parent, out var parentPos, out var parentSize) &&
+                    parentSize.X >= 20f && parentSize.Y >= 20f &&
+                    ((parentSize.X <= 160f && parentSize.Y <= 256f) ||
+                     (parentSize.X <= 256f && parentSize.Y <= 160f)))
+                {
+                    pos = parentPos;
+                    size = parentSize;
+                }
+
+                if (clientX >= pos.X && clientX <= pos.X + size.X &&
+                    clientY >= pos.Y && clientY <= pos.Y + size.Y &&
+                    PluginUiElementReflection.TryValidateItemAddress(itemAddress, out _, out _))
+                {
+                    return itemAddress;
                 }
             }
 

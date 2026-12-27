@@ -14,7 +14,7 @@ namespace LootValue
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
 
-    internal sealed record BulkTargetSlot(IntPtr ItemAddress, int ScreenX, int ScreenY);
+    internal sealed record BulkTargetSlot(IntPtr ItemAddress, IntPtr PanelAddress, int ScreenX, int ScreenY, float ClientX, float ClientY);
 
     /// <summary>
     ///     Bulk Waystone &amp; Tablet Auto-Roller:
@@ -40,7 +40,8 @@ namespace LootValue
         public void Start(
             IReadOnlyList<BulkTargetSlot> candidates,
             IReadOnlyDictionary<string, (int X, int Y)> orbs,
-            string dangerousPatternsCsv)
+            string dangerousPatternsCsv,
+            Func<IntPtr, float, float, IntPtr> resolveLiveItemAddress)
         {
             if (this.running) return;
             if (Core.GHSettings.ReadOnlyMode)
@@ -96,6 +97,8 @@ namespace LootValue
                             return;
                         }
 
+                        var currentAddr = slot.ItemAddress;
+                        var appliedVaalThisItem = false;
                         var perItemAttempts = 0;
                         while (perItemAttempts < 12 && this.OrbsUsed < maxOrbs)
                         {
@@ -105,7 +108,22 @@ namespace LootValue
                                 return;
                             }
 
-                            var item = ItemModHelper.ReadFreshItem(slot.ItemAddress);
+                            if (currentAddr == IntPtr.Zero)
+                            {
+                                currentAddr = resolveLiveItemAddress(slot.PanelAddress, slot.ClientX, slot.ClientY);
+                            }
+
+                            var item = ItemModHelper.ReadFreshItem(currentAddr);
+                            if (item == null)
+                            {
+                                var refreshed = resolveLiveItemAddress(slot.PanelAddress, slot.ClientX, slot.ClientY);
+                                if (refreshed != IntPtr.Zero)
+                                {
+                                    currentAddr = refreshed;
+                                    item = ItemModHelper.ReadFreshItem(currentAddr);
+                                }
+                            }
+
                             if (item == null) break;
 
                             var nextOrb = PickNextOrb(
@@ -126,7 +144,8 @@ namespace LootValue
 
                             if (isSkippedLocked)
                             {
-                                skippedLocked++;
+                                if (appliedVaalThisItem) this.ItemsReady++;
+                                else skippedLocked++;
                                 break;
                             }
 
@@ -148,6 +167,11 @@ namespace LootValue
                             }
 
                             var (orbName, ox, oy) = nextOrb.Value;
+                            if (string.Equals(orbName, "Vaal", StringComparison.OrdinalIgnoreCase))
+                            {
+                                appliedVaalThisItem = true;
+                            }
+
                             var beforeSig = BuildModSig(item);
                             this.status = $"Item {idx + 1}/{targets.Count}: aplicando {orbName} (orbs {this.OrbsUsed + 1}/{maxOrbs})";
 
@@ -158,16 +182,39 @@ namespace LootValue
                             this.OrbsUsed++;
                             perItemAttempts++;
 
-                            // Wait for memory update (~66Hz)
-                            for (var p = 0; p < 30; p++)
+                            // Wait up to 1000ms for memory update (PoE2 may allocate a new entity pointer on orb apply)
+                            var changed = false;
+                            for (var p = 0; p < 40; p++)
                             {
                                 if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape)) break;
-                                Thread.Sleep(15);
-                                var after = ItemModHelper.ReadFreshItem(slot.ItemAddress);
-                                if (after != null && !string.Equals(beforeSig, BuildModSig(after), StringComparison.Ordinal))
+                                Thread.Sleep(25);
+                                var liveAddr = resolveLiveItemAddress(slot.PanelAddress, slot.ClientX, slot.ClientY);
+                                if (liveAddr != IntPtr.Zero && liveAddr != currentAddr)
                                 {
-                                    break;
+                                    var after = ItemModHelper.ReadFreshItem(liveAddr);
+                                    if (after != null)
+                                    {
+                                        currentAddr = liveAddr;
+                                        changed = true;
+                                        break;
+                                    }
                                 }
+                                else
+                                {
+                                    var after = ItemModHelper.ReadFreshItem(currentAddr);
+                                    if (after != null && !string.Equals(beforeSig, BuildModSig(after), StringComparison.Ordinal))
+                                    {
+                                        changed = true;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (!changed)
+                            {
+                                blockedCount++;
+                                lastBlockReason = $"Sem resposta após {orbName}";
+                                break;
                             }
 
                             Thread.Sleep(LootValueInput.NextGaussianMs(135, 32, 85, 230));
