@@ -309,6 +309,7 @@ namespace LootValue
             ImGui.Checkbox("Incursion 2 / Vaal Temple Optimizer", ref this.Settings.ShowIncursionAdvisor);
             ImGui.Checkbox("Recombinator EV Calculator", ref this.Settings.ShowRecombinatorAdvisor);
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
+            ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
@@ -693,8 +694,10 @@ namespace LootValue
             var baseSize = ImGui.GetFontSize();
             var world = Core.States.InGameStateObject.CurrentWorldInstance;
 
+            var zenActive = Core.GHSettings.ZenModeAutoDeclutter && Core.IsInHeavyCombat;
             foreach (var label in this.cachedLabels)
             {
+                if (zenActive && !label.Highlight) continue;
                 // Anchor to the GROUND (stable TerrainHeight), not WorldPosition.Z — that Z is the item's
                 // animated/bobbing model height, which makes the projected point oscillate. TerrainHeight is
                 // constant for a stationary drop, so the only moving input becomes the camera (smoothed below).
@@ -880,8 +883,10 @@ namespace LootValue
             var font = ImGui.GetFont();
             var baseSize = ImGui.GetFontSize();
 
+            var zenActive = Core.GHSettings.ZenModeAutoDeclutter && Core.IsInHeavyCombat;
             foreach (var chip in this.cachedTagChips)
             {
+                if (zenActive && !chip.Highlight) continue;
                 // Pre-validate the address with a cheap raw read BEFORE constructing the UiElement: a real
                 // UI element is self-referential (Self == its own address). If the element was freed since
                 // the scan (e.g. item picked up), this no longer holds — skip it so CreateUiElement (which
@@ -2427,7 +2432,8 @@ namespace LootValue
 
         private void DrawPanelTotal(IReadOnlyList<SlotInfo> slots, Vector2 panelPos, Vector2 panelSize, string prefix)
         {
-            if (!this.Settings.ShowPanelTotals || slots.Count == 0 || panelSize.X <= 0f) return;
+            if (!this.Settings.ShowPanelTotals || slots.Count == 0 || panelSize.X <= 0f ||
+                (Core.GHSettings.ZenModeAutoDeclutter && Core.IsInHeavyCombat)) return;
 
             var totalEx = 0.0;
             foreach (var slot in slots)

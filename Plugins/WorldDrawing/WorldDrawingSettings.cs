@@ -83,6 +83,11 @@ namespace WorldDrawing
         public bool ShowStrongboxTags = true;
 
         /// <summary>
+        ///     Show a single context-aware Combo WeakAura pill beneath the player during combat.
+        /// </summary>
+        public bool ShowComboWeakAura = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

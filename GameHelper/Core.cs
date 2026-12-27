@@ -65,6 +65,11 @@ namespace GameHelper
         public static bool IsSettingsMenuOpen { get; internal set; }
 
         /// <summary>
+        ///     Gets or sets whether the player is currently in heavy combat (used by Zen Mode auto-declutter).
+        /// </summary>
+        public static volatile bool IsInHeavyCombat;
+
+        /// <summary>
         ///     Gets the cache for all the GGPK data with value type string.
         /// </summary>
         internal static GgpkAddresses<string> GgpkStringCache {get;} = new();

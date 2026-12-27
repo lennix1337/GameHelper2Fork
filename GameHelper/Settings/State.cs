@@ -85,6 +85,11 @@ namespace GameHelper.Settings
         public bool ReadOnlyMode = false;
 
         /// <summary>
+        ///     Gets or sets whether Zen Mode automatically hides low-value loot clutter during heavy combat.
+        /// </summary>
+        public bool ZenModeAutoDeclutter = true;
+
+        /// <summary>
         ///     Gets a value indicating whether to periodically check GitHub for a new release.
         /// </summary>
         public bool CheckForUpdates = true;

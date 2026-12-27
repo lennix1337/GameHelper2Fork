@@ -136,9 +136,14 @@ namespace WorldDrawing
         private int bossChaosRes;
         private int bossArmour;
         private double bossTtkSec = -1;
+        private string? comboText;
+        private uint comboColor;
+
+        private static readonly string[] ComboSkillKeywords = { "Cry", "Shout", "Banner", "Berserk", "Tempest", "BloodRage" };
 
         internal void Reset()
         {
+            Core.IsInHeavyCombat = false;
             this.dps.Reset();
             this.combatTicksWithWard = 0;
             this.combatTicksTotal = 0;
@@ -150,6 +155,7 @@ namespace WorldDrawing
             this.bossFreezePct = 0;
             this.bossElectrocutePct = 0;
             this.bossHasResists = false;
+            this.comboText = null;
             this.cachedRareTags.Clear();
             this.nextScanMs = 0;
         }
@@ -161,7 +167,8 @@ namespace WorldDrawing
             bool showHud,
             bool showRareModTags,
             bool showBossBuildupBars,
-            bool showBossResists)
+            bool showBossResists,
+            bool showComboWeakAura)
         {
             var nowMs = Environment.TickCount64;
             var bgDraw = ImGui.GetBackgroundDrawList();
@@ -180,6 +187,22 @@ namespace WorldDrawing
                 foreach (var entry in this.cachedRareTags)
                 {
                     this.DrawCachedRareTags(bgDraw, font, fontSize, world, entry.Render, entry.Tags);
+                }
+            }
+
+            if (showComboWeakAura && !string.IsNullOrEmpty(this.comboText) &&
+                area.Player.TryGetComponent<Render>(out var pRender))
+            {
+                var pScreen = world.WorldToScreen(pRender.WorldPosition, pRender.TerrainHeight);
+                if (pScreen != Vector2.Zero)
+                {
+                    var pillSize = ImGui.CalcTextSize(this.comboText);
+                    var pillCenter = pScreen + new Vector2(0f, 36f);
+                    var min = pillCenter - (pillSize * 0.5f) - new Vector2(8f, 3f);
+                    var max = pillCenter + (pillSize * 0.5f) + new Vector2(8f, 3f);
+                    bgDraw.AddRectFilled(min, max, 0xCC0A1018u, 5f);
+                    bgDraw.AddRect(min, max, this.comboColor, 5f, ImDrawFlags.None, 1.5f);
+                    bgDraw.AddText(pillCenter - (pillSize * 0.5f), this.comboColor, this.comboText);
                 }
             }
 
@@ -398,6 +421,71 @@ namespace WorldDrawing
             else
             {
                 this.bossLabel = null;
+            }
+
+            Core.IsInHeavyCombat = (hostilesNearby >= 3 || bestBoss != null) && (nowMs - this.lastCombatSeenMs) < 1500;
+            this.comboText = null;
+            if (hostilesNearby > 0 || bestBoss != null)
+            {
+                if (this.guardDownWarning)
+                {
+                    this.comboText = "GUARD / FLASK!";
+                    this.comboColor = 0xFFFFAA33u;
+                }
+                else if (bestBoss != null && !this.bossInvuln && (this.bossStunned || this.bossArmourBroken))
+                {
+                    this.comboText = "BURST WINDOW!";
+                    this.comboColor = 0xFF33EEFFu;
+                }
+                else if (bestBoss != null && !this.bossInvuln && this.bossHpPct <= 30)
+                {
+                    this.comboText = "EXECUTE!";
+                    this.comboColor = 0xFF3366FFu;
+                }
+                else if (bestBoss != null && !this.bossInvuln && !this.bossArmourBroken && this.bossHasResists &&
+                         (this.bossFireRes >= 50 || this.bossColdRes >= 50 || this.bossLightRes >= 50))
+                {
+                    this.comboText = "APPLY CURSE / EXPOSURE";
+                    this.comboColor = 0xFFFF66FFu;
+                }
+                else if (area.Player.TryGetComponent<Actor>(out var pActor) && pActor.IsSkillUsable != null)
+                {
+                    area.Player.TryGetComponent<Buffs>(out var pBuffs);
+                    foreach (var skill in pActor.IsSkillUsable)
+                    {
+                        var matched = false;
+                        foreach (var kw in ComboSkillKeywords)
+                        {
+                            if (skill.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                            {
+                                matched = true;
+                                break;
+                            }
+                        }
+
+                        if (!matched) continue;
+                        var active = false;
+                        if (pBuffs?.StatusEffects != null)
+                        {
+                            foreach (var bk in pBuffs.StatusEffects.Keys)
+                            {
+                                if (bk.Contains(skill, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    active = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (!active)
+                        {
+                            var shortSkill = skill.Length > 18 ? skill[..18] : skill;
+                            this.comboText = $"{shortSkill} READY";
+                            this.comboColor = 0xFF44FF66u;
+                            break;
+                        }
+                    }
+                }
             }
         }
 

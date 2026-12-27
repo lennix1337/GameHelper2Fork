@@ -106,6 +106,7 @@ namespace WorldDrawing
             ImGui.Separator();
             ImGui.Checkbox("Show Tactical Combat HUD (DPS / Guard / Boss TTK)", ref this.Settings.ShowCombatHud);
             ImGui.Checkbox("Show overhead Rare mod tags", ref this.Settings.ShowRareModTags);
+            ImGui.Checkbox("Show Combo WeakAura pill under character", ref this.Settings.ShowComboWeakAura);
             ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
             if (ImGui.SmallButton("Reset perf peak##WdPerf"))
             {
@@ -120,6 +121,7 @@ namespace WorldDrawing
                 Core.States.GameCurrentState != GameStateTypes.InGameState ||
                 !Core.Process.Foreground)
             {
+                Core.IsInHeavyCombat = false;
                 return;
             }
 
@@ -129,6 +131,7 @@ namespace WorldDrawing
                 world.AreaDetails.IsHideout || world.AreaDetails.IsTown ||
                 inGame.GameUi.SkillTreeNodesUiElements.Count > 0)
             {
+                Core.IsInHeavyCombat = false;
                 return;
             }
 
@@ -479,9 +482,9 @@ namespace WorldDrawing
                 }
             }
 
-            if (this.Settings.ShowCombatHud || this.Settings.ShowRareModTags)
+            if (this.Settings.ShowCombatHud || this.Settings.ShowRareModTags || this.Settings.ShowComboWeakAura)
             {
-                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags, this.Settings.ShowBossBuildupBars, this.Settings.ShowBossResists);
+                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags, this.Settings.ShowBossBuildupBars, this.Settings.ShowBossResists, this.Settings.ShowComboWeakAura);
             }
 
             sw.Stop();
@@ -779,6 +782,7 @@ namespace WorldDrawing
 
         private void ClearAll()
         {
+            Core.IsInHeavyCombat = false;
             this.projectileTracks.Clear();
             this.activeCastStartMs.Clear();
             this.hazardFirstSeenMs.Clear();
