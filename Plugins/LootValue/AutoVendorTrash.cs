@@ -38,6 +38,8 @@ namespace LootValue
         public float ProtectMinValueEx = 2.0f;
         public bool ProtectFirst2Columns = true;
         public bool ShowTrashPreview = true;
+        public int ProtectQualityMin = 15;
+        public bool ProtectUnidRares = true;
         public bool IsRunning => this.running;
         public string Status => this.status;
 
@@ -76,13 +78,15 @@ namespace LootValue
                     return false;
                 }
 
-                if (!mods.IsIdentified && mods.Rarity == Rarity.Rare)
+                if (this.ProtectUnidRares && !mods.IsIdentified && mods.Rarity == Rarity.Rare)
                 {
                     return false;
                 }
             }
 
-            if (item.TryGetComponent<Quality>(out var quality) && quality.ItemQuality >= 15)
+            if (this.ProtectQualityMin > 0 &&
+                item.TryGetComponent<Quality>(out var quality) &&
+                quality.ItemQuality >= this.ProtectQualityMin)
             {
                 return false;
             }

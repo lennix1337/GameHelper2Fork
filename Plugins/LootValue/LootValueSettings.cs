@@ -5,6 +5,7 @@
 namespace LootValue
 {
     using System.Numerics;
+    using ClickableTransparentOverlay.Win32;
     using GameHelper.Plugin;
 
     /// <summary>
@@ -211,5 +212,34 @@ namespace LootValue
 
         /// <summary>Highlight label text color (RGBA 0-1) for high-value drops.</summary>
         public Vector4 HighlightColor = new Vector4(0.4f, 1f, 0.4f, 1f);
+
+        // Bulk Waystone/Tablet Roller (persisted)
+        public int BulkMinWaystoneTier = 15;
+        public int BulkMinWaystoneMods = 5;
+        public bool BulkVaalT15ToT16 = false;
+        public bool BulkIncludeTablets = false;
+        public bool BulkRerollDangerousMods = false;
+        public int BulkMaxTotalOrbs = 40;
+        public VK BulkRollerHotKey = VK.F3;
+
+        // Auto-Vendor / Disenchant Trash (persisted)
+        public float VendorProtectMinValueEx = 2.0f;
+        public bool VendorProtectFirst2Columns = true;
+        public bool VendorShowTrashPreview = true;
+        public int VendorProtectQualityMin = 15;
+        public bool VendorProtectUnidRares = true;
+        public VK VendorHotKey = VK.F6;
+
+        // Auto-Craft 60Hz (persisted)
+        public int AutoCraftMinTargetMatches = 1;
+        public int AutoCraftStopRareScore = 78;
+        public int AutoCraftMaxRollsBudget = 50;
+        public int AutoCraftDelayMs = 120;
+        public bool AutoCraftUseShiftSpam = true;
+        public bool AutoCraftUseRecipeSM = false;
+        public int AutoCraftExaltMinScore = 50;
+
+        // Voice Callouts (persisted)
+        public bool EnableVoiceCallouts = false;
     }
 }

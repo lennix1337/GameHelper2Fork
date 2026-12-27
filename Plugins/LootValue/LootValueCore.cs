@@ -222,6 +222,59 @@ namespace LootValue
             this.angeAuto.Load(Path.Join(this.DllDirectory, "config", "ange_auto_coords.json"));
             this.autoCraft.LoadOrbs(Path.Join(this.DllDirectory, "config", "craft_orbs.json"));
             this.buildSnapshot.Load(Path.Join(this.DllDirectory, "config", "build_snapshot.json"));
+            this.ApplySettingsToEngines();
+        }
+
+        private void ApplySettingsToEngines()
+        {
+            this.bulkRoller.MinWaystoneTier = Math.Clamp(this.Settings.BulkMinWaystoneTier, 1, 16);
+            this.bulkRoller.MinWaystoneMods = Math.Clamp(this.Settings.BulkMinWaystoneMods, 2, 6);
+            this.bulkRoller.VaalT15ToT16 = this.Settings.BulkVaalT15ToT16;
+            this.bulkRoller.IncludeTablets = this.Settings.BulkIncludeTablets;
+            this.bulkRoller.RerollDangerousMods = this.Settings.BulkRerollDangerousMods;
+            this.bulkRoller.MaxTotalOrbs = Math.Clamp(this.Settings.BulkMaxTotalOrbs, 1, 500);
+
+            this.autoVendor.ProtectMinValueEx = this.Settings.VendorProtectMinValueEx;
+            this.autoVendor.ProtectFirst2Columns = this.Settings.VendorProtectFirst2Columns;
+            this.autoVendor.ShowTrashPreview = this.Settings.VendorShowTrashPreview;
+            this.autoVendor.ProtectQualityMin = this.Settings.VendorProtectQualityMin;
+            this.autoVendor.ProtectUnidRares = this.Settings.VendorProtectUnidRares;
+
+            this.autoCraft.MinTargetMatches = Math.Clamp(this.Settings.AutoCraftMinTargetMatches, 1, 6);
+            this.autoCraft.AutoStopRareScore = Math.Clamp(this.Settings.AutoCraftStopRareScore, 40, 120);
+            this.autoCraft.MaxRollsBudget = Math.Clamp(this.Settings.AutoCraftMaxRollsBudget, 1, 1000);
+            this.autoCraft.DelayMs = Math.Clamp(this.Settings.AutoCraftDelayMs, 40, 600);
+            this.autoCraft.UseShiftSpam = this.Settings.AutoCraftUseShiftSpam;
+            this.autoCraft.UseRecipeStateMachine = this.Settings.AutoCraftUseRecipeSM;
+            this.autoCraft.ExaltMinScore = Math.Clamp(this.Settings.AutoCraftExaltMinScore, 20, 100);
+
+            GameHelper.Utils.VoiceCalloutEngine.Enabled = this.Settings.EnableVoiceCallouts;
+        }
+
+        private void SyncEnginesToSettings()
+        {
+            this.Settings.BulkMinWaystoneTier = this.bulkRoller.MinWaystoneTier;
+            this.Settings.BulkMinWaystoneMods = this.bulkRoller.MinWaystoneMods;
+            this.Settings.BulkVaalT15ToT16 = this.bulkRoller.VaalT15ToT16;
+            this.Settings.BulkIncludeTablets = this.bulkRoller.IncludeTablets;
+            this.Settings.BulkRerollDangerousMods = this.bulkRoller.RerollDangerousMods;
+            this.Settings.BulkMaxTotalOrbs = this.bulkRoller.MaxTotalOrbs;
+
+            this.Settings.VendorProtectMinValueEx = this.autoVendor.ProtectMinValueEx;
+            this.Settings.VendorProtectFirst2Columns = this.autoVendor.ProtectFirst2Columns;
+            this.Settings.VendorShowTrashPreview = this.autoVendor.ShowTrashPreview;
+            this.Settings.VendorProtectQualityMin = this.autoVendor.ProtectQualityMin;
+            this.Settings.VendorProtectUnidRares = this.autoVendor.ProtectUnidRares;
+
+            this.Settings.AutoCraftMinTargetMatches = this.autoCraft.MinTargetMatches;
+            this.Settings.AutoCraftStopRareScore = this.autoCraft.AutoStopRareScore;
+            this.Settings.AutoCraftMaxRollsBudget = this.autoCraft.MaxRollsBudget;
+            this.Settings.AutoCraftDelayMs = this.autoCraft.DelayMs;
+            this.Settings.AutoCraftUseShiftSpam = this.autoCraft.UseShiftSpam;
+            this.Settings.AutoCraftUseRecipeSM = this.autoCraft.UseRecipeStateMachine;
+            this.Settings.AutoCraftExaltMinScore = this.autoCraft.ExaltMinScore;
+
+            this.Settings.EnableVoiceCallouts = GameHelper.Utils.VoiceCalloutEngine.Enabled;
         }
 
         private bool TryMigrateLeagueDefault()
@@ -316,6 +369,7 @@ namespace LootValue
         {
             try
             {
+                this.SyncEnginesToSettings();
                 Directory.CreateDirectory(Path.GetDirectoryName(this.SettingPathname) ?? string.Empty);
                 File.WriteAllText(this.SettingPathname, JsonConvert.SerializeObject(this.Settings, Formatting.Indented));
             }
@@ -361,7 +415,84 @@ namespace LootValue
             ImGui.Checkbox("63-Notable Jewel Socket & Time-Lost Optimizer", ref this.Settings.ShowJewelSocketOptimizer);
             ImGui.Checkbox("Async Merchant Tab Undercut & Sniper Radar", ref this.Settings.ShowMerchantTabRadar);
             ImGui.Checkbox("In-Game Mini-PoB Hover Delta (EHP / Caps / Spirit)", ref this.Settings.ShowMiniPobHover);
-            ImGui.Checkbox("Bulk Waystone/Tablet Auto-Roller + Safe Auto-Vendor (F6)", ref this.Settings.ShowBulkAutomationPanel);
+            ImGui.Checkbox("Bulk Waystone/Tablet Auto-Roller + Safe Auto-Vendor", ref this.Settings.ShowBulkAutomationPanel);
+            var safeHkLabels = new[] { "F2", "F3", "F4", "F6", "F7", "F8", "Insert", "Home", "End" };
+            var safeHkValues = new[] { VK.F2, VK.F3, VK.F4, VK.F6, VK.F7, VK.F8, VK.INSERT, VK.HOME, VK.END };
+            if (ImGui.CollapsingHeader("Bulk Waystone/Tablet Roller (Config)##CfgBulk"))
+            {
+                if (ImGui.SliderInt("Min Tier##CfgBrTier", ref this.Settings.BulkMinWaystoneTier, 1, 16))
+                {
+                    this.bulkRoller.MinWaystoneTier = this.Settings.BulkMinWaystoneTier;
+                    this.nextBulkScanUtc = DateTime.MinValue;
+                }
+
+                if (ImGui.SliderInt("Min Mods##CfgBrMods", ref this.Settings.BulkMinWaystoneMods, 2, 6))
+                    this.bulkRoller.MinWaystoneMods = this.Settings.BulkMinWaystoneMods;
+                if (ImGui.SliderInt("Max Orbs##CfgBrOrbs", ref this.Settings.BulkMaxTotalOrbs, 1, 500))
+                    this.bulkRoller.MaxTotalOrbs = this.Settings.BulkMaxTotalOrbs;
+                if (ImGui.Checkbox("Vaal T15->T16##CfgBrVaal", ref this.Settings.BulkVaalT15ToT16))
+                    this.bulkRoller.VaalT15ToT16 = this.Settings.BulkVaalT15ToT16;
+                ImGui.SameLine();
+                if (ImGui.Checkbox("Incluir Tablets##CfgBrTab", ref this.Settings.BulkIncludeTablets))
+                {
+                    this.bulkRoller.IncludeTablets = this.Settings.BulkIncludeTablets;
+                    this.nextBulkScanUtc = DateTime.MinValue;
+                }
+
+                ImGui.SameLine();
+                if (ImGui.Checkbox("Rerolar Perigosos##CfgBrDng", ref this.Settings.BulkRerollDangerousMods))
+                    this.bulkRoller.RerollDangerousMods = this.Settings.BulkRerollDangerousMods;
+
+                var brIdx = Math.Max(0, Array.IndexOf(safeHkValues, this.Settings.BulkRollerHotKey));
+                ImGui.SetNextItemWidth(110f);
+                if (ImGui.Combo("Hotkey Roller (sem F5)##CfgBrHk", ref brIdx, safeHkLabels, safeHkLabels.Length))
+                    this.Settings.BulkRollerHotKey = safeHkValues[brIdx];
+            }
+
+            if (ImGui.CollapsingHeader("Auto-Vendor / Disenchant Lixo (Config)##CfgVend"))
+            {
+                if (ImGui.Checkbox("Preview LIXO##CfgAvPrev", ref this.Settings.VendorShowTrashPreview))
+                    this.autoVendor.ShowTrashPreview = this.Settings.VendorShowTrashPreview;
+                ImGui.SameLine();
+                if (ImGui.Checkbox("Proteger 2 colunas##CfgAvCol", ref this.Settings.VendorProtectFirst2Columns))
+                    this.autoVendor.ProtectFirst2Columns = this.Settings.VendorProtectFirst2Columns;
+                if (ImGui.SliderFloat("Proteger >= ex##CfgAvMin", ref this.Settings.VendorProtectMinValueEx, 0.5f, 50f, "%.1f"))
+                    this.autoVendor.ProtectMinValueEx = this.Settings.VendorProtectMinValueEx;
+                if (ImGui.SliderInt("Proteger Quality >= %##CfgAvQ", ref this.Settings.VendorProtectQualityMin, 0, 20))
+                    this.autoVendor.ProtectQualityMin = this.Settings.VendorProtectQualityMin;
+                if (ImGui.Checkbox("Proteger Rares Unid##CfgAvUnid", ref this.Settings.VendorProtectUnidRares))
+                    this.autoVendor.ProtectUnidRares = this.Settings.VendorProtectUnidRares;
+
+                var avIdx = Math.Max(0, Array.IndexOf(safeHkValues, this.Settings.VendorHotKey));
+                ImGui.SetNextItemWidth(110f);
+                if (ImGui.Combo("Hotkey Vendor (sem F5)##CfgAvHk", ref avIdx, safeHkLabels, safeHkLabels.Length))
+                    this.Settings.VendorHotKey = safeHkValues[avIdx];
+            }
+
+            if (ImGui.CollapsingHeader("Auto-Craft 60Hz (Config)##CfgCraft"))
+            {
+                ImGui.InputText("Target mods (CSV)##CfgAcPat", ref this.Settings.CraftTargetPatterns, 256);
+                if (ImGui.SliderInt("Min Mods Alvo##CfgAcMin", ref this.Settings.AutoCraftMinTargetMatches, 1, 6))
+                    this.autoCraft.MinTargetMatches = this.Settings.AutoCraftMinTargetMatches;
+                if (ImGui.SliderInt("Stop Rare Score##CfgAcScore", ref this.Settings.AutoCraftStopRareScore, 40, 120))
+                    this.autoCraft.AutoStopRareScore = this.Settings.AutoCraftStopRareScore;
+                if (ImGui.SliderInt("Max Rolls##CfgAcMax", ref this.Settings.AutoCraftMaxRollsBudget, 1, 1000))
+                    this.autoCraft.MaxRollsBudget = this.Settings.AutoCraftMaxRollsBudget;
+                if (ImGui.SliderInt("Delay ms##CfgAcDelay", ref this.Settings.AutoCraftDelayMs, 40, 600))
+                    this.autoCraft.DelayMs = this.Settings.AutoCraftDelayMs;
+                if (ImGui.Checkbox("Shift-Spam##CfgAcShift", ref this.Settings.AutoCraftUseShiftSpam))
+                    this.autoCraft.UseShiftSpam = this.Settings.AutoCraftUseShiftSpam;
+                ImGui.SameLine();
+                if (ImGui.Checkbox("Recipe SM (Multi-Orb)##CfgAcSm", ref this.Settings.AutoCraftUseRecipeSM))
+                    this.autoCraft.UseRecipeStateMachine = this.Settings.AutoCraftUseRecipeSM;
+                if (ImGui.SliderInt("Exalt Min Score##CfgAcExSc", ref this.Settings.AutoCraftExaltMinScore, 20, 100))
+                    this.autoCraft.ExaltMinScore = this.Settings.AutoCraftExaltMinScore;
+            }
+
+            if (ImGui.Checkbox("Voice Callouts (Windows TTS)##CfgVc", ref this.Settings.EnableVoiceCallouts))
+            {
+                GameHelper.Utils.VoiceCalloutEngine.Enabled = this.Settings.EnableVoiceCallouts;
+            }
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
@@ -2451,7 +2582,7 @@ namespace LootValue
                 this.autoVendor.DrawPreview(this.cachedTrashSlots);
             }
 
-            if (Utils.IsKeyPressedAndNotTimeout(VK.F6, 400))
+            if (Utils.IsKeyPressedAndNotTimeout(this.Settings.VendorHotKey, 400))
             {
                 if (this.autoVendor.IsRunning) this.autoVendor.Stop();
                 else
@@ -2461,7 +2592,7 @@ namespace LootValue
                 }
             }
 
-            if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(VK.F3, 400))
+            if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(this.Settings.BulkRollerHotKey, 400))
             {
                 if (this.bulkRoller.IsRunning)
                 {
@@ -2502,7 +2633,7 @@ namespace LootValue
                 {
                     if (ImGui.SmallButton("Parar (ESC)##AvStop")) this.autoVendor.Stop();
                 }
-                else if (ImGui.SmallButton("Vender/Desencantar (F6)##AvStart"))
+                else if (ImGui.SmallButton($"Vender/Desencantar ({this.Settings.VendorHotKey})##AvStart"))
                 {
                     RefreshBulkTargets();
                     this.autoVendor.Start(this.cachedTrashSlots);
@@ -2511,7 +2642,7 @@ namespace LootValue
             ImGui.TextDisabled($"Vendor: {this.autoVendor.Status}");
 
             ImGui.Separator();
-            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [F3]");
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [{this.Settings.BulkRollerHotKey}]");
             var mergedOrbs = this.autoCraft.GetOrbSlotsSnapshot();
             foreach (var (k, v) in this.autoDetectedOrbs) mergedOrbs[k] = v;
             var keyCheckOrbs = new[] { "Wisdom", "Alch", "Exalt", "Chaos", "Vaal" };
@@ -2547,9 +2678,9 @@ namespace LootValue
             {
                 if (this.bulkRoller.IsRunning)
                 {
-                    if (ImGui.SmallButton("Parar (F3/ESC)##BrStop")) this.bulkRoller.Stop();
+                    if (ImGui.SmallButton($"Parar ({this.Settings.BulkRollerHotKey}/ESC)##BrStop")) this.bulkRoller.Stop();
                 }
-                else if (ImGui.SmallButton("Rolar Mapas (F3)##BrStart"))
+                else if (ImGui.SmallButton($"Rolar Mapas ({this.Settings.BulkRollerHotKey})##BrStart"))
                 {
                     RefreshBulkTargets();
                     var startOrbs = this.autoCraft.GetOrbSlotsSnapshot();

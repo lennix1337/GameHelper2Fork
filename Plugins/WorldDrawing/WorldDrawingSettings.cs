@@ -137,6 +137,27 @@ namespace WorldDrawing
         /// </summary>
         public bool AutoBurstSync = true;
 
+        /// <summary>Allow Ultra-Instinct to auto-dodge Unique Boss heavy slams/cones.</summary>
+        public bool UltraInstinctDodgeOnUniqueBoss = true;
+
+        /// <summary>Allow Ultra-Instinct to auto-dodge explicit hostile one-shot Volatiles/on-death bombs.</summary>
+        public bool UltraInstinctDodgeOnOneShotVolatile = true;
+
+        /// <summary>Minimum elapsed cast time (s) before dodging a Unique Boss slam.</summary>
+        public float UltraInstinctMinCastSec = 0.35f;
+
+        /// <summary>Maximum remaining fuse time (s) before dodging a hostile one-shot Volatile/bomb.</summary>
+        public float UltraInstinctMaxFuseSec = 0.55f;
+
+        /// <summary>Trigger radius (grid units) for Ultra-Instinct auto-dodge.</summary>
+        public float UltraInstinctTriggerRadius = 11f;
+
+        /// <summary>Only trigger auto-dodge when player HP% is at or below this threshold (100 = always on lethal threats).</summary>
+        public int UltraInstinctOnlyWhenHpBelowPct = 100;
+
+        /// <summary>Draw short entity path tail beneath hazard circles for diagnostics.</summary>
+        public bool ShowHazardDebugPaths = false;
+
         public int UltraInstinctDodgeCooldownMs = 1200;
         public int UltraInstinctBurstCooldownMs = 1800;
         public int UltraInstinctDodgeVk = 0x20; // Space

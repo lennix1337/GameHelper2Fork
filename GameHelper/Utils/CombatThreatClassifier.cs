@@ -44,9 +44,19 @@ namespace GameHelper.Utils
     /// </summary>
     public static class CombatThreatClassifier
     {
+        private static readonly string[] PlayerOrAllyKeywords =
+        {
+            "Player", "Ancestral", "Minion", "Totem", "Companion", "Mirage", "Clone",
+            "Banner", "Aura", "Flask", "Charm", "Shrine", "Buff", "Consecrated",
+            "Offering", "Spectre", "Golem", "Squire", "TempestBell", "Herald",
+            "Portal", "Hideout", "Metadata/Characters/", "Metadata/NPC/",
+        };
+
         private static readonly string[] HazardKeywords =
         {
-            "Volatile", "OnDeath", "BloodGlobule", "Detonate", "Meteor", "Mortar", "GroundEffect",
+            "Volatile", "OnDeath", "AfterDeath", "BloodGlobule", "DetonateDead",
+            "CorpseExplosion", "DelayedBlast", "Bearers", "DrowningOrb",
+            "BossMeteor", "MeteorSlam", "Arbiter", "Xesht", "Zarokh", "Sevira",
         };
 
         private static readonly string[] SiegeRangedKeywords =
@@ -95,10 +105,29 @@ namespace GameHelper.Utils
             }
         }
 
-        /// <summary>Returns true if <paramref name="path"/> matches a known ground/on-death hazard.</summary>
-        public static bool IsHazardPath(string? path)
+        /// <summary>Returns true if <paramref name="path"/> belongs to a player, Ancestral Call mirage, minion, totem, or ally effect.</summary>
+        public static bool IsPlayerOrAllyEffectPath(string? path)
         {
             if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            foreach (var kw in PlayerOrAllyKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Returns true if <paramref name="path"/> matches a known hostile ground/on-death hazard.</summary>
+        public static bool IsHazardPath(string? path)
+        {
+            if (string.IsNullOrEmpty(path) || IsPlayerOrAllyEffectPath(path))
             {
                 return false;
             }
@@ -113,6 +142,9 @@ namespace GameHelper.Utils
 
             return false;
         }
+
+        /// <summary>Returns true if <paramref name="path"/> matches an explicit hostile one-shot bomb/volatile/boss hazard.</summary>
+        public static bool IsLethalOneShotHazardPath(string? path) => IsHazardPath(path);
 
         /// <summary>Returns true if <paramref name="path"/> matches a hostile ranged/artillery unit for Conquerors Sieges.</summary>
         public static bool IsSiegeRangedPath(string? path)

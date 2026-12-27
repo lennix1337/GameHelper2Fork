@@ -91,11 +91,39 @@ namespace WorldDrawing
             }
             if (this.Settings.EnableUltraInstinct)
             {
-                ImGui.Checkbox("Auto-Steer Dodge toward SafeSpot (Space)", ref this.Settings.AutoSteerDodge);
+                ImGui.Checkbox("Auto-Steer Dodge (SafeSpot)##UiDodEn", ref this.Settings.AutoSteerDodge);
                 ImGui.SameLine();
-                ImGui.Checkbox("Auto Burst Sync on Stun/Freeze/Break (R)", ref this.Settings.AutoBurstSync);
-                ImGui.SliderInt("Dodge CD ms##UiDodCd", ref this.Settings.UltraInstinctDodgeCooldownMs, 400, 3000);
+                ImGui.Checkbox("Auto Burst Sync (CC)##UiBurEn", ref this.Settings.AutoBurstSync);
+                ImGui.Checkbox("Desviar de Boss Unico##UiDodBoss", ref this.Settings.UltraInstinctDodgeOnUniqueBoss);
+                ImGui.SameLine();
+                ImGui.Checkbox("Desviar de Volatile/One-Shot##UiDodVol", ref this.Settings.UltraInstinctDodgeOnOneShotVolatile);
+                ImGui.SliderFloat("Cast minimo Boss (s)##UiCastMin", ref this.Settings.UltraInstinctMinCastSec, 0.1f, 1.5f, "%.2f");
+                ImGui.SliderFloat("Fuse max Volatile (s)##UiFuseMax", ref this.Settings.UltraInstinctMaxFuseSec, 0.2f, 1.5f, "%.2f");
+                ImGui.SliderFloat("Raio gatilho (grid)##UiTrigRad", ref this.Settings.UltraInstinctTriggerRadius, 5f, 20f, "%.1f");
+                ImGui.SliderInt("So desviar se HP <= %##UiHpGate", ref this.Settings.UltraInstinctOnlyWhenHpBelowPct, 20, 100, "%d%%");
+                ImGui.SliderInt("Dodge CD ms##UiDodCd", ref this.Settings.UltraInstinctDodgeCooldownMs, 600, 3000);
                 ImGui.SliderInt("Burst CD ms##UiBurCd", ref this.Settings.UltraInstinctBurstCooldownMs, 600, 5000);
+
+                var dodgeLabels = new[] { "Space", "Shift", "Q", "W", "E", "R", "F" };
+                var dodgeVks = new[] { 0x20, 0x10, 0x51, 0x57, 0x45, 0x52, 0x46 };
+                var dIdx = Math.Max(0, Array.IndexOf(dodgeVks, this.Settings.UltraInstinctDodgeVk));
+                ImGui.SetNextItemWidth(110f);
+                if (ImGui.Combo("Tecla Dodge##UiDodVk", ref dIdx, dodgeLabels, dodgeLabels.Length))
+                {
+                    this.Settings.UltraInstinctDodgeVk = dodgeVks[dIdx];
+                }
+
+                ImGui.SameLine();
+                var burstLabels = new[] { "R", "Q", "E", "T", "F", "1", "2" };
+                var burstVks = new[] { 0x52, 0x51, 0x45, 0x54, 0x46, 0x31, 0x32 };
+                var bIdx = Math.Max(0, Array.IndexOf(burstVks, this.Settings.UltraInstinctBurstVk));
+                ImGui.SetNextItemWidth(110f);
+                if (ImGui.Combo("Tecla Burst##UiBurVk", ref bIdx, burstLabels, burstLabels.Length))
+                {
+                    this.Settings.UltraInstinctBurstVk = burstVks[bIdx];
+                }
+
+                ImGui.Checkbox("Debug: mostrar path dos Hazards##UiHazDbg", ref this.Settings.ShowHazardDebugPaths);
             }
             ImGui.Separator();
             ImGui.Checkbox("Conquerors 1.0 War-Table HUD (Army Power + Commanders)", ref this.Settings.EnableConquerorsGuard);
@@ -294,7 +322,7 @@ namespace WorldDrawing
                     continue;
                 }
 
-                if (this.Settings.ShowVolatileTimers && IsHazardEntity(entity, path))
+                if (this.Settings.ShowVolatileTimers && IsHazardEntity(entity, path, area.Player.Id))
                 {
                     if (!this.hazardFirstSeenMs.TryGetValue(entity.Id, out var seenAt))
                     {
@@ -311,17 +339,17 @@ namespace WorldDrawing
                         datLeft = datProbe.TimeLeft;
                     }
                     this.activePostDeathHazards.Add((entityGrid, hazardRadiusGrid, datLeft));
-                    if (datLeft > 0f && datLeft <= 0.65f)
+                    if (this.Settings.UltraInstinctDodgeOnOneShotVolatile && CombatThreatClassifier.IsLethalOneShotHazardPath(path))
                     {
-                        this.lethalDodgeZones.Add((entityGrid, hazardRadiusGrid, $"BOOM {datLeft:0.1}s"));
-                    }
-                    else if (datLeft < 0f && ageSec >= 0.35f &&
-                             (path.Contains("Volatile", StringComparison.OrdinalIgnoreCase) ||
-                              path.Contains("Detonate", StringComparison.OrdinalIgnoreCase) ||
-                              path.Contains("CorpseExplosion", StringComparison.OrdinalIgnoreCase) ||
-                              path.Contains("Meteor", StringComparison.OrdinalIgnoreCase)))
-                    {
-                        this.lethalDodgeZones.Add((entityGrid, hazardRadiusGrid, "VOLATILE"));
+                        var trigR = Math.Clamp(this.Settings.UltraInstinctTriggerRadius, 5f, 20f);
+                        if (datLeft > 0.05f && datLeft <= Math.Clamp(this.Settings.UltraInstinctMaxFuseSec, 0.2f, 1.5f))
+                        {
+                            this.lethalDodgeZones.Add((entityGrid, Math.Min(hazardRadiusGrid, trigR), $"ONE-SHOT {datLeft:0.1}s"));
+                        }
+                        else if (datLeft < 0f && ageSec >= 0.45f && ageSec <= 4.0f)
+                        {
+                            this.lethalDodgeZones.Add((entityGrid, Math.Min(10f, trigR), "VOLATILE"));
+                        }
                     }
 
                     if (entityScreen != Vector2.Zero)
@@ -353,13 +381,21 @@ namespace WorldDrawing
                         {
                             draw.AddText(entityScreen - new Vector2(28f, 8f), 0xFFFFFFFFu, $"!HAZ {ageSec:0.0}s");
                         }
+
+                        if (this.Settings.ShowHazardDebugPaths && !string.IsNullOrEmpty(path))
+                        {
+                            var shortPath = path.Length > 38 ? path[^38..] : path;
+                            draw.AddText(entityScreen + new Vector2(-60f, pxRadius * 0.4f + 6f), 0xFFCCCCCCu, shortPath);
+                        }
                     }
 
                     continue;
                 }
 
                 if (this.Settings.ShowGroundEffectHitboxes &&
+                    entity.Id != area.Player.Id &&
                     entity.EntityState != EntityStates.MonsterFriendly &&
+                    !CombatThreatClassifier.IsPlayerOrAllyEffectPath(path) &&
                     !(entity.TryGetComponent<Positioned>(out var gePos) && gePos.IsFriendly) &&
                     entity.TryGetComponent<GroundEffect>(out var ge) &&
                     ge.IsActiveEffect)
@@ -421,7 +457,9 @@ namespace WorldDrawing
                     entity.TryGetComponent<Actor>(out var actor))
                 {
                     var dist = MathF.Sqrt(distSq);
-                    var isBoss = omp.Rarity == Rarity.Unique;
+                    var isBoss = omp.Rarity == Rarity.Unique &&
+                                 !(entity.TryGetComponent<Positioned>(out var bPosChk) && bPosChk.IsFriendly) &&
+                                 !CombatThreatClassifier.IsPlayerOrAllyEffectPath(path);
                     var isHeavy = CombatThreatClassifier.IsHeavyTelegraphAnimation(actor.Animation);
                     var castElapsedSec = 0f;
                     if (isHeavy)
@@ -486,9 +524,11 @@ namespace WorldDrawing
                             }
 
                             this.activeDangerZones.Add((targetGrid, aimRadiusGrid));
-                            if (isBoss && isHeavy && castElapsedSec >= 0.25f)
+                            if (this.Settings.UltraInstinctDodgeOnUniqueBoss && isBoss && isHeavy &&
+                                castElapsedSec >= Math.Clamp(this.Settings.UltraInstinctMinCastSec, 0.1f, 1.5f))
                             {
-                                this.lethalDodgeZones.Add((targetGrid, aimRadiusGrid, "BOSS SLAM"));
+                                var trigR = Math.Clamp(this.Settings.UltraInstinctTriggerRadius, 5f, 20f);
+                                this.lethalDodgeZones.Add((targetGrid, Math.Min(aimRadiusGrid, trigR), "BOSS SLAM"));
                             }
                         }
                     }
@@ -555,9 +595,16 @@ namespace WorldDrawing
 
                         var midDangerGrid = (entityGrid + (endWorld / worldToGrid)) * 0.5f;
                         this.activeDangerZones.Add((midDangerGrid, 14f));
-                        if (isBoss && isHeavy)
+                        if (this.Settings.UltraInstinctDodgeOnUniqueBoss && isBoss && isHeavy &&
+                            castElapsedSec >= Math.Clamp(this.Settings.UltraInstinctMinCastSec, 0.1f, 1.5f) + 0.1f &&
+                            dist <= 32f)
                         {
-                            this.lethalDodgeZones.Add((midDangerGrid, 10f, "BOSS CONE"));
+                            var toPlayer = playerWorld - entityWorld;
+                            if (toPlayer.LengthSquared() > 1f && Vector2.Dot(dirWorld, Vector2.Normalize(toPlayer)) >= 0.65f)
+                            {
+                                var trigR = Math.Clamp(this.Settings.UltraInstinctTriggerRadius, 5f, 20f);
+                                this.lethalDodgeZones.Add((midDangerGrid, Math.Min(9f, trigR), "BOSS CONE"));
+                            }
                         }
                     }
                 }
@@ -751,10 +798,14 @@ namespace WorldDrawing
                 bestSafeScreen));
 
             var uiBlocking = inGame.GameUi.LeftPanel.IsVisible || inGame.GameUi.RightPanel.IsVisible;
-            var playerAlive = !area.Player.TryGetComponent<Life>(out var pLifeCheck) || pLifeCheck.IsAlive;
+            var hasLife = area.Player.TryGetComponent<Life>(out var pLifeCheck);
+            var playerAlive = !hasLife || (pLifeCheck != null && pLifeCheck.IsAlive);
+            var hpGatePass = !hasLife || pLifeCheck == null ||
+                             this.Settings.UltraInstinctOnlyWhenHpBelowPct >= 100 ||
+                             pLifeCheck.Health.CurrentInPercent() <= this.Settings.UltraInstinctOnlyWhenHpBelowPct;
             if (!uiBlocking && playerAlive && this.Settings.EnableUltraInstinct)
             {
-                if (lethalDanger && bestSafeScreen != Vector2.Zero)
+                if (lethalDanger && hpGatePass && bestSafeScreen != Vector2.Zero)
                 {
                     this.ultraInstinct.TryTriggerAutoDodge(bestSafeScreen, lethalReason, this.Settings);
                 }
@@ -867,8 +918,22 @@ namespace WorldDrawing
             File.WriteAllText(this.SettingPathname, settingsData);
         }
 
-        private static bool IsHazardEntity(Entity entity, string path) =>
-            entity.TryGetComponent<DiesAfterTime>(out _) || CombatThreatClassifier.IsHazardPath(path);
+        private static bool IsHazardEntity(Entity entity, string path, uint playerId)
+        {
+            if (entity.Id == playerId ||
+                entity.EntityState == EntityStates.MonsterFriendly ||
+                CombatThreatClassifier.IsPlayerOrAllyEffectPath(path))
+            {
+                return false;
+            }
+
+            if (entity.TryGetComponent<Positioned>(out var hzPos) && hzPos.IsFriendly)
+            {
+                return false;
+            }
+
+            return CombatThreatClassifier.IsHazardPath(path);
+        }
 
         private static bool ContainsAny(string text, string[] keywords)
         {
