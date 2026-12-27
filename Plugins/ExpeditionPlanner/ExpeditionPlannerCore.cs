@@ -49,6 +49,8 @@ namespace ExpeditionPlanner
         private string[] goodKeywords = Array.Empty<string>();
         private string observedAreaHash = string.Empty;
         private Vector2? detonatorWorld;
+        private uint detonatorEntityId;
+        private bool hadPlacedExplosives;
         private float detonatorHeight;
         private bool encounterCompleted;
         private long nextScanTickMs;
@@ -177,6 +179,11 @@ namespace ExpeditionPlanner
                 this.ResetAreaCache(area.AreaHash);
             }
 
+            if (this.encounterCompleted)
+            {
+                return;
+            }
+
             // Trigger an immediate sleeping scan upon entering a map so far-away rune stations appear right away.
             if (this.Settings.ScanSleepingEntities && this.nextSleepingScanTickMs == 0)
             {
@@ -254,6 +261,8 @@ namespace ExpeditionPlanner
 
             this.plannedBlasts = Array.Empty<PlannedBlast>();
             this.detonatorWorld = null;
+            this.detonatorEntityId = 0;
+            this.hadPlacedExplosives = false;
             this.detonatorHeight = 0f;
             this.encounterCompleted = false;
             this.lastSignature = 0;
@@ -465,14 +474,31 @@ namespace ExpeditionPlanner
                 }
             }
 
-            var score = this.Settings.RemnantWeight + (knownEx > 0f ? MathF.Min(knownEx * 0.5f, 40f) : 0f);
+            var score = this.Settings.RemnantWeight + (knownEx > 0f ? 100f + (knownEx * 12f) : 20f);
+            isGood = knownEx > 0f || isGood;
             return new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, score, false, isGood, label, knownEx);
+        }
+
+        private void MarkEncounterCompleted()
+        {
+            this.encounterCompleted = true;
+            this.plannedBlasts = Array.Empty<PlannedBlast>();
+            this.cachedTargets.Clear();
+            this.cachedPlaced.Clear();
+            this.autoPlacer.Stop();
         }
 
         private void ScanAwakeAndSchedulePlan(AreaInstance area)
         {
+            if (this.encounterCompleted)
+            {
+                return;
+            }
+
             var changed = false;
             var areaLevel = area.CurrentAreaLevel;
+            var sawDetonatorThisScan = false;
+            var sawActiveExplosiveThisScan = false;
 
             foreach (var kv in area.AwakeEntities)
             {
@@ -494,7 +520,10 @@ namespace ExpeditionPlanner
 
                 if (path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (iconComplete)
+                    var stationDone = iconComplete ||
+                                      (entity.TryGetComponent<Transitionable>(out var stTrans) && stTrans.CurrentState > 0) ||
+                                      (entity.TryGetComponent<Targetable>(out var stTgt) && !stTgt.IsTargetable);
+                    if (stationDone)
                     {
                         if (this.completedEntityIds.Add(entity.Id) && this.cachedTargets.Remove(entity.Id))
                         {
@@ -525,15 +554,17 @@ namespace ExpeditionPlanner
                 {
                     if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase))
                     {
-                        var detDone = iconComplete || (entity.TryGetComponent<Transitionable>(out var trans) && trans.CurrentState > 0);
+                        sawDetonatorThisScan = true;
+                        var detDone = iconComplete ||
+                                      (entity.TryGetComponent<Transitionable>(out var trans) && trans.CurrentState > 0) ||
+                                      (entity.TryGetComponent<Targetable>(out var detTgt) && !detTgt.IsTargetable);
                         if (detDone)
                         {
-                            this.encounterCompleted = true;
-                            this.plannedBlasts = Array.Empty<PlannedBlast>();
-                            this.cachedTargets.Clear();
+                            this.MarkEncounterCompleted();
                             return;
                         }
 
+                        this.detonatorEntityId = entity.Id;
                         if (!this.detonatorWorld.HasValue || Vector2.DistanceSquared(this.detonatorWorld.Value, worldPos) > 1f)
                         {
                             this.detonatorWorld = worldPos;
@@ -546,6 +577,14 @@ namespace ExpeditionPlanner
 
                     if (path.Contains("Explosive", StringComparison.OrdinalIgnoreCase))
                     {
+                        if (entity.TryGetComponent<Transitionable>(out var expTrans) && expTrans.CurrentState > 1)
+                        {
+                            this.MarkEncounterCompleted();
+                            return;
+                        }
+
+                        sawActiveExplosiveThisScan = true;
+                        this.hadPlacedExplosives = true;
                         if (this.cachedPlaced.TryAdd(entity.Id, worldPos))
                         {
                             changed = true;
@@ -557,7 +596,10 @@ namespace ExpeditionPlanner
                     if (path.Contains("Remnant", StringComparison.OrdinalIgnoreCase) ||
                         path.Contains("Relic", StringComparison.OrdinalIgnoreCase))
                     {
-                        if (iconComplete)
+                        var remDone = iconComplete ||
+                                      (entity.TryGetComponent<Transitionable>(out var rTrans) && rTrans.CurrentState > 0) ||
+                                      (entity.TryGetComponent<Targetable>(out var rTgt) && !rTgt.IsTargetable);
+                        if (remDone)
                         {
                             if (this.completedEntityIds.Add(entity.Id) && this.cachedTargets.Remove(entity.Id))
                             {
@@ -642,6 +684,20 @@ namespace ExpeditionPlanner
                 }
             }
 
+            // If the detonator vanished (or all placed explosives vanished) while we are standing near it,
+            // the encounter has detonated — clear immediately so nothing keeps moving or polluting the screen.
+            if (this.detonatorWorld.HasValue && area.Player.TryGetComponent<Render>(out var pChk))
+            {
+                var pWorld = new Vector2(pChk.WorldPosition.X, pChk.WorldPosition.Y);
+                var nearDet = Vector2.Distance(pWorld, this.detonatorWorld.Value) <= 1400f;
+                if (nearDet && ((this.detonatorEntityId != 0 && !sawDetonatorThisScan) ||
+                                (this.hadPlacedExplosives && !sawActiveExplosiveThisScan)))
+                {
+                    this.MarkEncounterCompleted();
+                    return;
+                }
+            }
+
             if (this.cachedTargets.Count == 0 && !this.detonatorWorld.HasValue)
             {
                 this.plannedBlasts = Array.Empty<PlannedBlast>();
@@ -673,11 +729,12 @@ namespace ExpeditionPlanner
                 return;
             }
 
+            // NEVER anchor the planned chain to the player's position (caused the overlay to follow
+            // the player around). Anchor strictly to the Detonator or the first placed explosive.
             var start = this.detonatorWorld;
-            if (!start.HasValue && area.Player.TryGetComponent<Render>(out var playerRender))
+            if (!start.HasValue && this.cachedPlaced.Count > 0)
             {
-                start = new Vector2(playerRender.WorldPosition.X, playerRender.WorldPosition.Y);
-                this.detonatorHeight = playerRender.WorldPosition.Z;
+                start = this.cachedPlaced.Values.First();
             }
 
             if (!start.HasValue)
@@ -1145,6 +1202,13 @@ namespace ExpeditionPlanner
 
                     ImGui.SameLine();
                     ImGui.TextDisabled(this.autoPlacer.Status);
+                }
+
+                if (ImGui.SmallButton("Limpar / Ocultar##ExpClear"))
+                {
+                    this.MarkEncounterCompleted();
+                    ImGui.End();
+                    return;
                 }
 
                 var plannedRemnants = 0;
