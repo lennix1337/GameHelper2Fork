@@ -282,6 +282,18 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         /// <summary>Gets the highest Electrocute buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
         public int NearbyBossElectrocuteBuildup => this.nearbyMonsterInfo.Value.MaxBossElectrocuteBuildup;
 
+        /// <summary>Gets whether a lethal volatile/mortar hazard is exploding within 0.45s near the player.</summary>
+        public bool VolatileExplodingSoon => this.nearbyMonsterInfo.Value.VolatileExplodingSoon;
+
+        /// <summary>Gets the remaining seconds until the closest expiring volatile hazard explodes (99 if none).</summary>
+        public float ClosestVolatileTimeLeft => this.nearbyMonsterInfo.Value.ClosestVolatileTimeLeft;
+
+        /// <summary>Gets whether a nearby Rare/Unique heavy attack is aimed directly at the player.</summary>
+        public bool BossAimingAtPlayer => this.nearbyMonsterInfo.Value.BossAimingAtPlayer;
+
+        /// <summary>Gets whether an immediate emergency dodge roll should fire.</summary>
+        public bool PlayerInImmediateDanger => this.nearbyMonsterInfo.Value.PlayerInImmediateDanger;
+
         /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching the substring.</summary>
         public bool NearbyBossHasBuff(string buffSubstring) => this.nearbyMonsterInfo.Value.HasNearbyBossBuff(buffSubstring);
 

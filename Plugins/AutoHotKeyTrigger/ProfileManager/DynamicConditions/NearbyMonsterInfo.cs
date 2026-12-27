@@ -11,6 +11,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
     using GameHelper.RemoteObjects.States.InGameStateObjects;
     using System;
     using System.Collections.Generic;
+    using System.Numerics;
     using AutoHotKeyTrigger.ProfileManager.DynamicConditions.Interface;
 
     /// <summary>
@@ -18,6 +19,20 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
     /// </summary>
     public class NearbyMonsterInfo
     {
+        private static readonly string[] HazardKeywords =
+        {
+            "Volatile", "OnDeath", "BloodGlobule", "Detonate", "Meteor", "Mortar", "GroundEffect",
+        };
+
+        private static readonly string[] HeavyTelegraphKeywords =
+        {
+            "Slam", "Nova", "Beam", "Cleave", "Charge", "Leap", "Meteor", "Comet",
+            "Earthquake", "Sunder", "Execute", "Volcano", "Breath", "Cone", "Blast",
+            "Storm", "Explosion", "Stomp", "Sweep", "Crash", "Descent",
+        };
+
+        private static readonly bool[] HeavyTelegraphLookup = BuildHeavyTelegraphLookup();
+
         private readonly int[] smallCircleMonsterCount = { 0, 0, 0, 0 };
         private readonly int[] largeCircleMonsterCount = { 0, 0, 0, 0 };
         private readonly int[] smallCircleUndamageableCount = { 0, 0, 0, 0 };
@@ -34,8 +49,35 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         public NearbyMonsterInfo(InGameState state)
         {
             this.state = state;
+            var player = state.CurrentAreaInstance.Player;
+            var hasPlayerGrid = player.TryGetComponent<Render>(out var playerRender) && playerRender != null;
+            var playerGrid = playerRender != null
+                ? new Vector2(playerRender.GridPosition.X, playerRender.GridPosition.Y)
+                : Vector2.Zero;
+
             foreach (var entity in state.CurrentAreaInstance.AwakeEntities.Values)
             {
+                if (hasPlayerGrid &&
+                    entity.Id != player.Id &&
+                    entity.EntityState != EntityStates.MonsterFriendly &&
+                    entity.TryGetComponent<DiesAfterTime>(out var dat) &&
+                    dat.HasValidTimer &&
+                    dat.TimeLeft > 0.05f &&
+                    dat.TimeLeft <= 0.45f &&
+                    IsHazardPath(entity.Path) &&
+                    entity.TryGetComponent<Render>(out var hazardRender))
+                {
+                    var hazDist = Vector2.Distance(playerGrid, new Vector2(hazardRender.GridPosition.X, hazardRender.GridPosition.Y));
+                    if (hazDist <= 15f)
+                    {
+                        this.VolatileExplodingSoon = true;
+                        if (dat.TimeLeft < this.ClosestVolatileTimeLeft)
+                        {
+                            this.ClosestVolatileTimeLeft = dat.TimeLeft;
+                        }
+                    }
+                }
+
                 if (entity.Zones == NearbyZones.None)
                 {
                     continue;
@@ -101,7 +143,7 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
 
                         if (omp.Rarity >= Rarity.Rare)
                         {
-                            this.RecordBossState(entity, omp.Rarity);
+                            this.RecordBossState(entity, omp.Rarity, hasPlayerGrid, playerGrid);
                         }
                     }
                 }
@@ -129,6 +171,62 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         /// <summary>Gets the highest Electrocute buildup percent (0-100) among nearby Rare/Unique monsters.</summary>
         public int MaxBossElectrocuteBuildup { get; private set; }
 
+        /// <summary>Gets whether a lethal volatile/mortar hazard is exploding within 0.45s near the player.</summary>
+        public bool VolatileExplodingSoon { get; private set; }
+
+        /// <summary>Gets the remaining seconds until the closest expiring volatile hazard explodes (99 if none).</summary>
+        public float ClosestVolatileTimeLeft { get; private set; } = 99f;
+
+        /// <summary>Gets whether a nearby Rare/Unique heavy attack is aimed directly at the player.</summary>
+        public bool BossAimingAtPlayer { get; private set; }
+
+        /// <summary>Gets whether an immediate emergency dodge roll should fire.</summary>
+        public bool PlayerInImmediateDanger => this.VolatileExplodingSoon || this.BossAimingAtPlayer;
+
+        private static bool[] BuildHeavyTelegraphLookup()
+        {
+            var max = 0;
+            foreach (var v in Enum.GetValues<Animation>())
+            {
+                if ((int)v > max && (int)v < 4096) max = (int)v;
+            }
+
+            var table = new bool[max + 1];
+            foreach (var v in Enum.GetValues<Animation>())
+            {
+                var idx = (int)v;
+                if (idx < 0 || idx >= table.Length) continue;
+                var name = v.ToString();
+                foreach (var kw in HeavyTelegraphKeywords)
+                {
+                    if (name.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                    {
+                        table[idx] = true;
+                        break;
+                    }
+                }
+            }
+
+            return table;
+        }
+
+        private static bool IsHeavyTelegraph(Animation anim)
+        {
+            var idx = (int)anim;
+            return idx >= 0 && idx < HeavyTelegraphLookup.Length && HeavyTelegraphLookup[idx];
+        }
+
+        private static bool IsHazardPath(string? path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            foreach (var kw in HazardKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
+        }
+
         /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching <paramref name="substring"/>.</summary>
         public bool HasNearbyBossBuff(string substring)
         {
@@ -148,8 +246,21 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
             return false;
         }
 
-        private void RecordBossState(Entity entity, Rarity rarity)
+        private void RecordBossState(Entity entity, Rarity rarity, bool hasPlayerGrid, Vector2 playerGrid)
         {
+            if (hasPlayerGrid &&
+                entity.TryGetComponent<Actor>(out var actor) &&
+                actor.HasCurrentAction &&
+                IsHeavyTelegraph(actor.Animation))
+            {
+                var targetGrid = new Vector2(actor.ActionTargetGrid.X, actor.ActionTargetGrid.Y);
+                var radius = rarity == Rarity.Unique ? 15f : 11f;
+                if (Vector2.Distance(playerGrid, targetGrid) <= radius)
+                {
+                    this.BossAimingAtPlayer = true;
+                }
+            }
+
             if (entity.TryGetComponent<Life>(out var life))
             {
                 var hpPct = Math.Clamp(life.Health.CurrentInPercent(), 0, 100);
