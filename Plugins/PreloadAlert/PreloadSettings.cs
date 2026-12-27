@@ -51,5 +51,10 @@ namespace PreloadAlert
         ///     Gets a value indicating whether the user want to display time since last map spawn.
         /// </summary>
         public bool TimeSinceLastMapSpawn = true;
+
+        /// <summary>
+        ///     Gets or sets a value indicating whether to play a chime when a watched preload is detected in a new area.
+        /// </summary>
+        public bool PlaySoundOnPreload = false;
     }
 }

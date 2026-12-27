@@ -64,7 +64,29 @@ namespace CampaignGuide
             new(3, "Temple of Kopec", "Defeat Ketzuli, High Priest of the Sun.", "", "Utzaal"),
             new(3, "Utzaal", "Defeat Viper Napuatzi and retrieve the Sacrificial Heart.", "", "Aggorat"),
             new(3, "Aggorat", "Sacrifice the Sacrificial Heart at the Blood Altar.", "+2 Weapon Set Passive Points (Blood Altar)", "The Black Chambers"),
-            new(3, "The Black Chambers", "Defeat Doryani, Royal Thaumaturge.", "", "Cruel / Endgame"),
+            new(3, "The Black Chambers", "Defeat Doryani, Royal Thaumaturge.", "", "Act 4: Kingsmarch"),
+
+            // Act 4
+            new(4, "Kingsmarch", "Hub town for Act 4. Talk to the NPCs to chart islands on the ship.", "", "Isle of Kin / Kedge Bay / Whakapanu Island"),
+            new(4, "Isle of Kin", "Explore the island and locate Volcanic Warrens.", "", "Volcanic Warrens"),
+            new(4, "Volcanic Warrens", "Clear the warrens and claim the island objective.", "", "Kingsmarch"),
+            new(4, "Kedge Bay", "Follow the shoreline to Journey's End.", "", "Journey's End"),
+            new(4, "Journey's End", "Defeat the area boss and recover the relic.", "", "Kingsmarch"),
+            new(4, "Whakapanu Island", "Explore the island to reach Singing Caverns.", "", "Singing Caverns"),
+            new(4, "Singing Caverns", "Clear the caverns and defeat the boss.", "", "Kingsmarch"),
+            new(4, "Eye of Hinekora", "Advance into the Halls of the Dead.", "", "Halls of the Dead"),
+            new(4, "Halls of the Dead", "Complete the trials inside the Halls.", "", "Trial of the Ancestors"),
+            new(4, "Trial of the Ancestors", "Complete the Ancestors trial encounter.", "", "Kingsmarch"),
+            new(4, "Abandoned Prison", "Find the path down to Solitary Confinement.", "", "Solitary Confinement"),
+            new(4, "Solitary Confinement", "Defeat the prison boss.", "", "Kingsmarch"),
+            new(4, "Shrike Island", "Clear Shrike Island for the Act 4 objective.", "", "Kingsmarch"),
+            new(4, "Arastas", "Advance through Arastas toward The Excavation.", "", "The Excavation"),
+            new(4, "The Excavation", "Clear The Excavation site.", "", "Ngakanu"),
+            new(4, "Ngakanu", "Push into Heart of the Tribe.", "", "Heart of the Tribe"),
+            new(4, "Heart of the Tribe", "Defeat the Act 4 boss in the Heart of the Tribe.", "", "Interlude / Endgame"),
+            new(4, "Plunder's Point", "Optional Act 4 side zone.", "", "Kingsmarch"),
+            new(4, "Brinerot Cove", "Optional Act 4 side zone.", "", "Kingsmarch"),
+            new(4, "Isle of Decay", "Optional Act 4 side zone.", "", "Kingsmarch"),
         };
 
         public static CampaignStep? FindForArea(string? areaName)

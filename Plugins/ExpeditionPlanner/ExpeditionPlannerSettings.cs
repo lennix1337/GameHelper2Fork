@@ -43,5 +43,15 @@ namespace ExpeditionPlanner
         public string DangerousKeywords = "immune,culling,reflect,cannot be leeched,overwhelm";
 
         public string GoodKeywords = "logbook,quantity,rarity,currency,pack size,duplicated";
+
+        public float BadgeFontScale = 1.45f;
+
+        public float EstExPerRemnant = 2.0f;
+
+        public float EstExPerRunic = 1.5f;
+
+        public float EstExPerChest = 1.0f;
+
+        public float EstExGoodRemnantBonus = 3.5f;
     }
 }

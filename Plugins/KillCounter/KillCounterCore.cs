@@ -39,6 +39,8 @@ namespace KillCounter
             public int Rare;
             public int Unique;
             public int NotablePickups;
+            public double EstimatedEx;
+            public double EstimatedDiv;
             public readonly List<string> RecentPickups = new();
 
             public int TotalKills => this.Normal + this.Magic + this.Rare + this.Unique;
@@ -62,10 +64,13 @@ namespace KillCounter
                 }
             }
 
-            public void AddPickup(string name)
+            public void AddPickup(string name, double exValue, double divValue)
             {
                 this.NotablePickups++;
-                this.RecentPickups.Insert(0, name);
+                this.EstimatedEx += exValue;
+                this.EstimatedDiv += divValue;
+                var display = exValue > 0 ? $"{name} (~{exValue:0.#}ex)" : name;
+                this.RecentPickups.Insert(0, display);
                 if (this.RecentPickups.Count > MaxRecentPickups)
                 {
                     this.RecentPickups.RemoveAt(this.RecentPickups.Count - 1);
@@ -84,6 +89,8 @@ namespace KillCounter
                     Rare = this.Rare,
                     Unique = this.Unique,
                     NotablePickups = this.NotablePickups,
+                    EstimatedEx = this.EstimatedEx,
+                    EstimatedDiv = this.EstimatedDiv,
                 };
                 copy.RecentPickups.AddRange(this.RecentPickups);
                 return copy;
@@ -99,6 +106,7 @@ namespace KillCounter
         private CounterBucket currentMap = new();
         private CounterBucket session = new();
         private CounterBucket? lastCompletedMap;
+        private LootPriceLookup? priceLookup;
         private DateTime mapEndCardUntilUtc = DateTime.MinValue;
         private long nextScanTickMs;
         private bool currentAreaIsTownOrHideout;
@@ -107,6 +115,8 @@ namespace KillCounter
         private ActiveCoroutine? onAreaChangeCoroutine;
 
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
+
+        private string HistoryPathname => Path.Join(this.DllDirectory, "config", "history.jsonl");
 
         /// <inheritdoc />
         public override void OnEnable(bool isGameOpened)
@@ -124,6 +134,7 @@ namespace KillCounter
                 }
             }
 
+            this.priceLookup = new LootPriceLookup(this.DllDirectory);
             this.ResetSession();
             if (isGameOpened)
             {
@@ -158,6 +169,18 @@ namespace KillCounter
             ImGuiHelper.ToolTip("Detects currency, uniques, waystones, runes and omens disappearing near the player.");
             ImGui.DragFloat("Pickup Detect Radius (grid)", ref this.Settings.PickupDetectRadiusGrid, 1f, 10f, 80f, "%.0f");
             ImGui.DragFloat("HUD Background Alpha", ref this.Settings.HudBackgroundAlpha, 0.02f, 0.1f, 1.0f, "%.2f");
+            ImGui.Separator();
+            ImGui.Checkbox("Estimate Profit (LootValue cache)", ref this.Settings.EnablePriceTracking);
+            ImGuiHelper.ToolTip("Reads Plugins/LootValue/price_cache.json locally (no extra HTTP calls).");
+            ImGui.Checkbox("Save Map History (history.jsonl)", ref this.Settings.SaveMapHistory);
+            ImGui.Checkbox("Sound on High-Value Pickup", ref this.Settings.PlaySoundOnHighValuePickup);
+            ImGui.DragFloat("High-Value Threshold (ex)", ref this.Settings.HighValueExThreshold, 1f, 1f, 5000f, "%.0f");
+            ImGui.InputText("Custom WAV Path (optional)", ref this.Settings.CustomSoundPath, 512);
+            if (ImGui.Button("Test Sound"))
+            {
+                AlertSound.Play(this.Settings.CustomSoundPath, cooldownMs: 0);
+            }
+
             if (ImGui.Button("Reset Session"))
             {
                 this.ResetSession();
@@ -205,6 +228,13 @@ namespace KillCounter
                 if (this.Settings.TrackNotablePickups)
                 {
                     ImGui.Text($"Pickups: {this.currentMap.NotablePickups}");
+                    if (this.Settings.EnablePriceTracking && this.currentMap.EstimatedEx > 0)
+                    {
+                        var mapExHr = mapElapsed.TotalHours > 0.001 ? this.currentMap.EstimatedEx / mapElapsed.TotalHours : 0;
+                        var mapDivHr = mapElapsed.TotalHours > 0.001 ? this.currentMap.EstimatedDiv / mapElapsed.TotalHours : 0;
+                        ImGui.TextColored(new Vector4(0.45f, 0.95f, 0.55f, 1f),
+                            $"Est: {this.currentMap.EstimatedEx:0.#}ex ({mapExHr:0}/h) | {this.currentMap.EstimatedDiv:0.00}div ({mapDivHr:0.0}/h)");
+                    }
                 }
 
                 ImGui.Separator();
@@ -212,6 +242,13 @@ namespace KillCounter
                 var sessionRate = sessionElapsed.TotalHours > 0.001 ? this.session.TotalKills / sessionElapsed.TotalHours : 0;
                 ImGui.Text($"Session ({this.mapsCompleted} maps, {sessionElapsed:hh\\:mm\\:ss})");
                 ImGui.Text($"Kills: {this.session.TotalKills} ({sessionRate:F0}/h)  Pickups: {this.session.NotablePickups}");
+                if (this.Settings.EnablePriceTracking && this.session.EstimatedEx > 0)
+                {
+                    var sesExHr = sessionElapsed.TotalHours > 0.001 ? this.session.EstimatedEx / sessionElapsed.TotalHours : 0;
+                    var sesDivHr = sessionElapsed.TotalHours > 0.001 ? this.session.EstimatedDiv / sessionElapsed.TotalHours : 0;
+                    ImGui.TextColored(new Vector4(0.45f, 0.95f, 0.55f, 1f),
+                        $"Profit: {this.session.EstimatedEx:0.#}ex ({sesExHr:0}/h) | {this.session.EstimatedDiv:0.00}div ({sesDivHr:0.0}/h)");
+                }
 
                 if (this.currentMap.RecentPickups.Count > 0)
                 {
@@ -254,6 +291,12 @@ namespace KillCounter
                 ImGui.Text($"Normal: {card.Normal}   Magic: {card.Magic}");
                 ImGui.Text($"Rare: {card.Rare}   Unique: {card.Unique}");
                 ImGui.Text($"Notable Pickups: {card.NotablePickups}");
+                if (this.Settings.EnablePriceTracking && card.EstimatedEx > 0)
+                {
+                    var cardDivHr = card.Duration.TotalHours > 0.001 ? card.EstimatedDiv / card.Duration.TotalHours : 0;
+                    ImGui.TextColored(new Vector4(0.45f, 0.95f, 0.55f, 1f),
+                        $"Est. Value: {card.EstimatedEx:0.#}ex | {card.EstimatedDiv:0.00}div ({cardDivHr:0.0}/h)");
+                }
                 if (card.RecentPickups.Count > 0)
                 {
                     ImGui.Separator();
@@ -282,6 +325,10 @@ namespace KillCounter
                 {
                     this.lastCompletedMap = this.currentMap.Snapshot(DateTime.UtcNow);
                     this.mapsCompleted++;
+                    if (this.Settings.SaveMapHistory)
+                    {
+                        this.AppendHistory(this.lastCompletedMap);
+                    }
                 }
 
                 this.SyncAreaMetadata();
@@ -379,8 +426,20 @@ namespace KillCounter
                         this.trackedGroundItems.Remove(id);
                         if (info.LastNearPlayer)
                         {
-                            this.currentMap.AddPickup(info.Name);
-                            this.session.AddPickup(info.Name);
+                            double exValue = 0;
+                            double divValue = 0;
+                            if (this.Settings.EnablePriceTracking && this.priceLookup != null)
+                            {
+                                _ = this.priceLookup.TryGetPrice(info.Name, out exValue, out divValue);
+                            }
+
+                            this.currentMap.AddPickup(info.Name, exValue, divValue);
+                            this.session.AddPickup(info.Name, exValue, divValue);
+
+                            if (this.Settings.PlaySoundOnHighValuePickup && exValue >= this.Settings.HighValueExThreshold)
+                            {
+                                AlertSound.Play(this.Settings.CustomSoundPath);
+                            }
                         }
                     }
                 }
@@ -489,6 +548,33 @@ namespace KillCounter
 
             label = isUnique ? $"[U] {baseName.Trim()}" : baseName.Trim();
             return true;
+        }
+
+        private void AppendHistory(CounterBucket snapshot)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(this.HistoryPathname)!);
+                var line = JsonConvert.SerializeObject(new
+                {
+                    TimestampUtc = DateTime.UtcNow,
+                    snapshot.AreaName,
+                    DurationSeconds = Math.Round(snapshot.Duration.TotalSeconds, 1),
+                    snapshot.TotalKills,
+                    snapshot.Normal,
+                    snapshot.Magic,
+                    snapshot.Rare,
+                    snapshot.Unique,
+                    snapshot.NotablePickups,
+                    EstimatedEx = Math.Round(snapshot.EstimatedEx, 2),
+                    EstimatedDiv = Math.Round(snapshot.EstimatedDiv, 4),
+                });
+                File.AppendAllText(this.HistoryPathname, line + Environment.NewLine);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[KillCounter] Failed to append history: {ex.Message}");
+            }
         }
 
         private static Item? ReadFreshItem(IntPtr itemAddress)

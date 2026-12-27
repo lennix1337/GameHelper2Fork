@@ -34,6 +34,10 @@ dotnet build GameOverlay.sln -c Release       # or -c Debug while developing
 
 **Screen-capture exclusion (`StreamHide`).** `Utils/StreamHide.cs` applies `SetWindowDisplayAffinity(..., WDA_EXCLUDEFROMCAPTURE)` across this process's top-level windows when `Core.GHSettings.HideOverlayFromCapture` is enabled.
 
+**Global read-only kill-switch (`ReadOnlyMode`) & alert audio (`AlertSound`).** `Core.GHSettings.ReadOnlyMode` blocks `MiscHelper.KeyUp`, `MiscHelper.KillTCPConnectionForProcess`, `PickupHelper/Native.LeftClick`, and `QuickStash/NativeInput.{MoveCursor,CtrlLeftClickAt}`. `Utils/AlertSound.cs` plays non-blocking `.wav` / `MessageBeep` alerts with cooldown for `KillCounter`, `TradeAlerts`, and `PreloadAlert`.
+
+**Patch-day sync.** Run `sync-upstream.ps1` from the repo root to fetch/merge `upstream/main` (`gahehe/GameHelper2Fork`) and rebuild `Release`.
+
 **Settings/config.** `Core.GHSettings` and plugin settings are JSON loaded via `Utils/JsonHelper` (Newtonsoft). At runtime, config is written next to the exe: `configs\core_settings.json`, `configs\plugins.json`, and `Plugins\<Name>\config\`. These are gitignored runtime data.
 
 ## Plugins

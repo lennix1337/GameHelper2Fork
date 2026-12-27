@@ -82,7 +82,8 @@ namespace QuickStash
 
         internal static bool TryGetCursor(out POINT point) => GetCursorPos(out point);
 
-        internal static bool MoveCursor(int x, int y) => SetCursorPos(x, y);
+        internal static bool MoveCursor(int x, int y) =>
+            !GameHelper.Core.GHSettings.ReadOnlyMode && SetCursorPos(x, y);
 
         /// <summary>
         ///     Moves onto <paramref name="x"/>,<paramref name="y"/>, Ctrl+clicks, and only then waits
@@ -90,6 +91,11 @@ namespace QuickStash
         /// </summary>
         internal static bool CtrlLeftClickAt(int x, int y, int afterClickMs)
         {
+            if (GameHelper.Core.GHSettings.ReadOnlyMode)
+            {
+                return false;
+            }
+
             var scan = (ushort)MapVirtualKey(VkControl, MapvkVkToVsc);
             if (scan == 0 || !WaitUntilCursorAt(x, y))
             {

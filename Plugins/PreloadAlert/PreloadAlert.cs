@@ -206,6 +206,7 @@ namespace PreloadAlert
                 ImGui.Checkbox(this.PluginText.Label("settings.hide_when_empty", "Hide when no preload found", "PreloadAlertHideWhenEmpty"), ref this.Settings.HideWindowWhenEmpty);
                 ImGui.Checkbox(this.PluginText.Label("settings.hide_in_town_hideout", "Hide when in town or hideout", "PreloadAlertHideInTownHideout"), ref this.Settings.HideWhenInTownOrHideout);
                 ImGui.Checkbox(this.PluginText.Label("settings.show_time_since_last_map", "Show time since last map opened", "PreloadAlertShowTimeSinceLastMap"), ref this.Settings.TimeSinceLastMapSpawn);
+                ImGui.Checkbox(this.PluginText.Label("settings.play_sound_on_preload", "Play sound when preload detected", "PreloadAlertPlaySoundOnPreload"), ref this.Settings.PlaySoundOnPreload);
             }
         }
 
@@ -413,6 +414,11 @@ namespace PreloadAlert
                 }
 
                 this.preloadFoundList = preloadFound.Keys.Where(key => key.Enabled).OrderBy(data => data.Priority).ToList();
+                if (this.Settings.PlaySoundOnPreload && this.preloadFoundList.Count > 0)
+                {
+                    AlertSound.Play();
+                }
+
                 if (writeToFile.Count > 0)
                 {
                     File.AppendAllLines(logFilePathname, writeToFile);

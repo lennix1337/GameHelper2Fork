@@ -866,6 +866,9 @@ namespace GameHelper.Settings
                 {
                     StreamHide.Apply(Core.GHSettings.HideOverlayFromCapture);
                 }
+
+                ImGui.Checkbox(L.Label("settings.misc.read_only_mode", "Read-only mode (block all input/TCP actions)", "ReadOnlyMode"),
+                    ref Core.GHSettings.ReadOnlyMode);
                 ImGui.Checkbox(L.Label("settings.misc.close_when_game_exit", "Close GameHelper when Game Exit", "CloseWhenGameExit"), ref Core.GHSettings.CloseWhenGameExit);
                 if (ImGui.Checkbox(L.Label("settings.misc.vsync", "V-Sync", "VSync"), ref Core.Overlay.VSync))
                 {

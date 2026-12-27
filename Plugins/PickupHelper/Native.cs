@@ -33,7 +33,7 @@ namespace PickupHelper
         /// </summary>
         internal static void LeftClick()
         {
-            if (DisableNativeInput)
+            if (DisableNativeInput || GameHelper.Core.GHSettings.ReadOnlyMode)
             {
                 return;
             }

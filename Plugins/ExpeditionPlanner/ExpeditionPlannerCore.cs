@@ -103,6 +103,13 @@ namespace ExpeditionPlanner
             changed |= ImGui.DragFloat("Dangerous Mod Penalty", ref this.Settings.DangerousModPenalty, 1f, -200f, 0f, "%.0f");
             ImGui.Separator();
 
+            ImGui.DragFloat("Badge Font Scale", ref this.Settings.BadgeFontScale, 0.05f, 1.0f, 2.5f, "%.2f");
+            ImGui.DragFloat("Est. Ex per Remnant", ref this.Settings.EstExPerRemnant, 0.25f, 0f, 50f, "%.2f");
+            ImGui.DragFloat("Est. Ex Good Remnant Bonus", ref this.Settings.EstExGoodRemnantBonus, 0.25f, 0f, 100f, "%.2f");
+            ImGui.DragFloat("Est. Ex per Runic Monster", ref this.Settings.EstExPerRunic, 0.25f, 0f, 50f, "%.2f");
+            ImGui.DragFloat("Est. Ex per Chest", ref this.Settings.EstExPerChest, 0.25f, 0f, 50f, "%.2f");
+            ImGui.Separator();
+
             changed |= ImGui.InputText("Dangerous Keywords", ref this.Settings.DangerousKeywords, 512);
             ImGuiHelper.ToolTip("Comma-separated substrings matched against remnant mod names.");
             changed |= ImGui.InputText("Good Keywords", ref this.Settings.GoodKeywords, 512);
@@ -364,36 +371,64 @@ namespace ExpeditionPlanner
         {
             var world = Core.States.InGameStateObject.CurrentWorldInstance;
             var drawList = ImGui.GetBackgroundDrawList();
+            var font = ImGui.GetFont();
+            var fontSize = ImGui.GetFontSize() * Math.Clamp(this.Settings.BadgeFontScale, 1.0f, 2.5f);
 
             var prevWorld = this.alreadyPlaced.Count > 0 ? this.alreadyPlaced[^1] : this.detonatorWorld;
             var prevHeight = this.detonatorHeight;
 
-            foreach (var blast in this.plannedBlasts)
+            if (this.detonatorWorld.HasValue)
             {
+                var detScreen = world.WorldToScreen(this.detonatorWorld.Value, this.detonatorHeight);
+                DrawBadgePill(drawList, font, fontSize * 0.9f, detScreen, "DET", new Vector4(1f, 0.85f, 0.2f, 1f));
+            }
+
+            var totalBlasts = this.plannedBlasts.Count;
+            for (var i = 0; i < totalBlasts; i++)
+            {
+                var blast = this.plannedBlasts[i];
+                var isFirst = i == 0;
+                var isLast = i == totalBlasts - 1 && totalBlasts > 1;
+                var baseColor = GetBlastColor(isFirst, isLast);
                 var centerScreen = world.WorldToScreen(blast.WorldPos, blast.Height);
-                var ringColor = blast.HasDanger
-                    ? ImGui.GetColorU32(new Vector4(1f, 0.25f, 0.25f, 0.85f))
-                    : ImGui.GetColorU32(new Vector4(0.2f, 0.9f, 1f, 0.85f));
-                var fillColor = blast.HasDanger
-                    ? ImGui.GetColorU32(new Vector4(1f, 0.2f, 0.2f, 0.12f))
-                    : ImGui.GetColorU32(new Vector4(0.2f, 0.9f, 1f, 0.10f));
+                var ringColor = ImGui.GetColorU32(new Vector4(baseColor.X, baseColor.Y, baseColor.Z, 0.90f));
+                var fillColor = ImGui.GetColorU32(new Vector4(baseColor.X, baseColor.Y, baseColor.Z, 0.12f));
 
                 if (this.Settings.ShowBlastCircles)
                 {
                     this.DrawWorldCircle(drawList, world, blast.WorldPos, blast.Height, this.Settings.BlastRadiusWorld, ringColor, fillColor);
+                    if (blast.HasDanger)
+                    {
+                        this.DrawWorldCircle(
+                            drawList,
+                            world,
+                            blast.WorldPos,
+                            blast.Height,
+                            this.Settings.BlastRadiusWorld + 18f,
+                            ImGui.GetColorU32(new Vector4(1f, 0.15f, 0.15f, 0.95f)),
+                            0u);
+                    }
                 }
 
                 if (this.Settings.ShowChainLines && prevWorld.HasValue)
                 {
                     var prevScreen = world.WorldToScreen(prevWorld.Value, prevHeight);
-                    drawList.AddLine(prevScreen, centerScreen, ImGui.GetColorU32(new Vector4(1f, 0.88f, 0.25f, 0.9f)), 2.5f);
+                    var lineColor = ImGui.GetColorU32(new Vector4(1f, 0.9f, 0.25f, 0.92f));
+                    drawList.AddLine(prevScreen, centerScreen, lineColor, 3f);
+                    DrawDirectionalArrow(drawList, prevScreen, centerScreen, lineColor);
                 }
 
-                var badgeText = $"#{blast.Index}";
-                var textSize = ImGui.CalcTextSize(badgeText);
-                drawList.AddCircleFilled(centerScreen, MathF.Max(12f, textSize.X * 0.75f), ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.78f)));
-                drawList.AddCircle(centerScreen, MathF.Max(12f, textSize.X * 0.75f), ringColor, 16, 2f);
-                drawList.AddText(centerScreen - (textSize * 0.5f), ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), badgeText);
+                var label = isFirst
+                    ? $"START #{blast.Index}"
+                    : isLast
+                        ? $"END #{blast.Index}"
+                        : $"#{blast.Index}";
+                if (blast.HasDanger)
+                {
+                    label += " !";
+                }
+
+                DrawBadgePill(drawList, font, fontSize, centerScreen, label, baseColor);
 
                 prevWorld = blast.WorldPos;
                 prevHeight = blast.Height;
@@ -417,11 +452,73 @@ namespace ExpeditionPlanner
                     var textSize = ImGui.CalcTextSize(target.Label);
                     var min = screen - new Vector2((textSize.X * 0.5f) + 4f, textSize.Y + 8f);
                     var max = min + textSize + new Vector2(8f, 4f);
-                    drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.72f)), 3f);
-                    drawList.AddRect(min, max, ImGui.GetColorU32(color), 3f);
+                    drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.80f)), 4f);
+                    drawList.AddRect(min, max, ImGui.GetColorU32(color), 4f, ImDrawFlags.None, 1.5f);
                     drawList.AddText(min + new Vector2(4f, 2f), ImGui.GetColorU32(color), target.Label);
                 }
             }
+        }
+
+        private static Vector4 GetBlastColor(bool isFirst, bool isLast)
+        {
+            if (isFirst)
+            {
+                return new Vector4(0.15f, 0.95f, 0.38f, 1f); // Bright green (START)
+            }
+
+            if (isLast)
+            {
+                return new Vector4(1f, 0.24f, 0.24f, 1f); // Bright red (END)
+            }
+
+            return new Vector4(0.2f, 0.9f, 1f, 1f); // Bright cyan (middle)
+        }
+
+        private static void DrawBadgePill(ImDrawListPtr drawList, ImFontPtr font, float fontSize, Vector2 center, string text, Vector4 borderColor)
+        {
+            var textSize = font.CalcTextSizeA(fontSize, float.MaxValue, 0f, text);
+            var padX = 8f;
+            var padY = 4f;
+            var half = new Vector2((textSize.X * 0.5f) + padX, (textSize.Y * 0.5f) + padY);
+            var min = center - half;
+            var max = center + half;
+
+            drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0.04f, 0.04f, 0.06f, 0.90f)), 6f);
+            drawList.AddRect(min, max, ImGui.GetColorU32(borderColor), 6f, ImDrawFlags.None, 3f);
+
+            var textPos = center - (textSize * 0.5f);
+            drawList.AddText(font, fontSize, textPos + new Vector2(1.5f, 1.5f), ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.95f)), text);
+            drawList.AddText(font, fontSize, textPos, ImGui.GetColorU32(new Vector4(1f, 1f, 1f, 1f)), text);
+        }
+
+        private static void DrawDirectionalArrow(ImDrawListPtr drawList, Vector2 from, Vector2 to, uint color)
+        {
+            var delta = to - from;
+            var len = delta.Length();
+            if (len < 36f)
+            {
+                return;
+            }
+
+            var dir = delta / len;
+            var perp = new Vector2(-dir.Y, dir.X);
+            var mid = (from + to) * 0.5f;
+            var tip = mid + (dir * 9f);
+            var left = mid - (dir * 7f) + (perp * 7f);
+            var right = mid - (dir * 7f) - (perp * 7f);
+            drawList.AddTriangleFilled(tip, left, right, color);
+        }
+
+        private float EstimateTargetEx(ExpeditionTarget target)
+        {
+            return target.Kind switch
+            {
+                ExpeditionTargetKind.Remnant => this.Settings.EstExPerRemnant + (target.IsGood ? this.Settings.EstExGoodRemnantBonus : 0f),
+                ExpeditionTargetKind.RunicMonster => this.Settings.EstExPerRunic,
+                ExpeditionTargetKind.Chest => this.Settings.EstExPerChest,
+                ExpeditionTargetKind.Marker => this.Settings.EstExPerChest * 0.5f,
+                _ => 0f,
+            };
         }
 
         private void DrawWorldCircle(
@@ -488,7 +585,39 @@ namespace ExpeditionPlanner
                     }
                 }
 
-                ImGui.Text($"Remnants: {remnantCount}  Chests: {chestCount}  Runic: {runicCount}");
+                var plannedRemnants = 0;
+                var plannedGoodRemnants = 0;
+                var plannedRunic = 0;
+                var plannedChests = 0;
+                var totalEstEx = 0f;
+                foreach (var blast in this.plannedBlasts)
+                {
+                    foreach (var hit in blast.HitTargets)
+                    {
+                        totalEstEx += this.EstimateTargetEx(hit);
+                        switch (hit.Kind)
+                        {
+                            case ExpeditionTargetKind.Remnant:
+                                plannedRemnants++;
+                                if (hit.IsGood)
+                                {
+                                    plannedGoodRemnants++;
+                                }
+
+                                break;
+                            case ExpeditionTargetKind.RunicMonster:
+                                plannedRunic++;
+                                break;
+                            case ExpeditionTargetKind.Chest:
+                                plannedChests++;
+                                break;
+                        }
+                    }
+                }
+
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.5f, 1f), $"Est. Gain: ~{totalEstEx:0.0} ex");
+                ImGui.Text($"Planned Hits: {plannedRemnants} rem ({plannedGoodRemnants} good), {plannedRunic} runic, {plannedChests} chests");
+                ImGui.Text($"Area Totals — Remnants: {remnantCount}  Chests: {chestCount}  Runic: {runicCount}");
                 if (dangerCount > 0)
                 {
                     ImGui.TextColored(new Vector4(1f, 0.3f, 0.3f, 1f), $"Dangerous Remnants: {dangerCount}");
@@ -497,10 +626,22 @@ namespace ExpeditionPlanner
                 ImGui.Text($"Placed: {this.alreadyPlaced.Count}/{this.Settings.MaxExplosives}  Planned: {this.plannedBlasts.Count}");
                 ImGui.Separator();
 
-                foreach (var blast in this.plannedBlasts)
+                var totalBlasts = this.plannedBlasts.Count;
+                for (var i = 0; i < totalBlasts; i++)
                 {
-                    var color = blast.HasDanger ? new Vector4(1f, 0.35f, 0.35f, 1f) : new Vector4(0.6f, 0.95f, 1f, 1f);
-                    ImGui.TextColored(color, $"#{blast.Index}: {blast.HitTargets.Count} targets (score {blast.Score:F1})");
+                    var blast = this.plannedBlasts[i];
+                    var isFirst = i == 0;
+                    var isLast = i == totalBlasts - 1 && totalBlasts > 1;
+                    var color = GetBlastColor(isFirst, isLast);
+                    var blastEx = 0f;
+                    foreach (var hit in blast.HitTargets)
+                    {
+                        blastEx += this.EstimateTargetEx(hit);
+                    }
+
+                    var tag = isFirst ? $"START #{blast.Index}" : isLast ? $"END #{blast.Index}" : $"#{blast.Index}";
+                    var warn = blast.HasDanger ? " [DANGER]" : string.Empty;
+                    ImGui.TextColored(color, $"{tag}: {blast.HitTargets.Count} targets (~{blastEx:0.0} ex){warn}");
                 }
 
                 if (ImGui.SmallButton("Recompute"))

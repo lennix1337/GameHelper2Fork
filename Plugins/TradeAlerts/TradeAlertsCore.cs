@@ -9,6 +9,7 @@ namespace TradeAlerts
     using System.IO;
     using System.Net.Http;
     using System.Text;
+    using System.Text.RegularExpressions;
     using System.Threading.Tasks;
     using GameHelper.Plugin;
     using GameHelper.Utils;
@@ -28,6 +29,9 @@ namespace TradeAlerts
         private readonly HashSet<string> seenIds = new(StringComparer.Ordinal);
         private DateTime lastAlertUtc = DateTime.MinValue;
         private string discordStatus = string.Empty;
+        private string[] currencyAllowList = Array.Empty<string>();
+        private Regex? itemRegex;
+        private string regexError = string.Empty;
 
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
 
@@ -47,6 +51,7 @@ namespace TradeAlerts
                 }
             }
 
+            this.RebuildFilters();
             if (this.Settings.Enabled && this.Settings.BridgeEnabled)
             {
                 this.server.Start(this.Settings.Port);
@@ -71,7 +76,8 @@ namespace TradeAlerts
         {
             if (ImGui.Checkbox("Enabled", ref this.Settings.Enabled))
             {
-                if (this.Settings.Enabled && this.Settings.BridgeEnabled)
+                this.RebuildFilters();
+            if (this.Settings.Enabled && this.Settings.BridgeEnabled)
                 {
                     this.server.Start(this.Settings.Port);
                 }
@@ -83,7 +89,8 @@ namespace TradeAlerts
 
             if (ImGui.Checkbox("Run Local WebSocket Bridge", ref this.Settings.BridgeEnabled))
             {
-                if (this.Settings.Enabled && this.Settings.BridgeEnabled)
+                this.RebuildFilters();
+            if (this.Settings.Enabled && this.Settings.BridgeEnabled)
                 {
                     this.server.Start(this.Settings.Port);
                 }
@@ -108,6 +115,28 @@ namespace TradeAlerts
             ImGui.DragInt("Max Stored Alerts", ref this.Settings.MaxAlerts, 1f, 5, 100);
             ImGui.DragFloat("Toast Duration (s)", ref this.Settings.AlertToastSeconds, 1f, 5f, 300f, "%.0f");
             ImGui.DragFloat("Min Price Amount Filter", ref this.Settings.MinAmountFilter, 0.5f, 0f, 10000f, "%.1f");
+            var filtersChanged = false;
+            filtersChanged |= ImGui.InputText("Currency Filter (comma-sep)", ref this.Settings.CurrencyFilter, 256);
+            ImGuiHelper.ToolTip("Empty = allow all currencies. Example: divine,exalted");
+            filtersChanged |= ImGui.InputText("Item Name Regex", ref this.Settings.ItemRegexFilter, 256);
+            if (filtersChanged)
+            {
+                this.RebuildFilters();
+            }
+
+            if (!string.IsNullOrEmpty(this.regexError))
+            {
+                ImGui.TextColored(new System.Numerics.Vector4(1f, 0.35f, 0.35f, 1f), this.regexError);
+            }
+
+            ImGui.Checkbox("Show Bridge Status Badge", ref this.Settings.ShowBridgeStatusBadge);
+            ImGui.Checkbox("Play Sound on Alert", ref this.Settings.PlaySoundOnAlert);
+            ImGui.InputText("Custom WAV Path (optional)", ref this.Settings.CustomSoundPath, 512);
+            if (ImGui.Button("Test Alert Sound"))
+            {
+                AlertSound.Play(this.Settings.CustomSoundPath, cooldownMs: 0);
+            }
+
             ImGui.Separator();
 
             ImGui.Checkbox("Forward Alerts to Discord Webhook", ref this.Settings.SendToDiscord);
@@ -132,6 +161,22 @@ namespace TradeAlerts
             }
 
             this.DrainIncoming();
+
+            if (this.Settings.ShowBridgeStatusBadge)
+            {
+                var badgeFlags = ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoFocusOnAppearing;
+                ImGui.SetNextWindowBgAlpha(0.6f);
+                if (ImGui.Begin("##TradeAlertsBadge", badgeFlags))
+                {
+                    var connected = this.server.ConnectedClients > 0;
+                    var color = connected
+                        ? new System.Numerics.Vector4(0.35f, 0.95f, 0.5f, 1f)
+                        : new System.Numerics.Vector4(1f, 0.45f, 0.35f, 1f);
+                    ImGui.TextColored(color, connected ? $"Trade Bridge: Connected ({this.server.ConnectedClients})" : "Trade Bridge: Disconnected");
+                }
+
+                ImGui.End();
+            }
 
             if (!this.Settings.ShowPopupWindow || this.alerts.Count == 0)
             {
@@ -198,8 +243,23 @@ namespace TradeAlerts
                     continue;
                 }
 
+                if (this.currencyAllowList.Length > 0 && !this.MatchesCurrency(alert.Currency))
+                {
+                    continue;
+                }
+
+                if (this.itemRegex != null && !this.itemRegex.IsMatch(alert.Item))
+                {
+                    continue;
+                }
+
                 this.alerts.Insert(0, alert);
                 this.lastAlertUtc = DateTime.UtcNow;
+
+                if (this.Settings.PlaySoundOnAlert)
+                {
+                    AlertSound.Play(this.Settings.CustomSoundPath);
+                }
 
                 var cap = Math.Clamp(this.Settings.MaxAlerts, 5, 100);
                 while (this.alerts.Count > cap)
@@ -213,6 +273,49 @@ namespace TradeAlerts
                     _ = Task.Run(() => PostDiscordAsync(webhook, alert));
                 }
             }
+        }
+
+        private void RebuildFilters()
+        {
+            this.currencyAllowList = string.IsNullOrWhiteSpace(this.Settings.CurrencyFilter)
+                ? Array.Empty<string>()
+                : this.Settings.CurrencyFilter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            if (string.IsNullOrWhiteSpace(this.Settings.ItemRegexFilter))
+            {
+                this.itemRegex = null;
+                this.regexError = string.Empty;
+                return;
+            }
+
+            try
+            {
+                this.itemRegex = new Regex(this.Settings.ItemRegexFilter, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(50));
+                this.regexError = string.Empty;
+            }
+            catch (Exception ex)
+            {
+                this.itemRegex = null;
+                this.regexError = $"Invalid regex: {ex.Message}";
+            }
+        }
+
+        private bool MatchesCurrency(string currency)
+        {
+            if (string.IsNullOrEmpty(currency))
+            {
+                return false;
+            }
+
+            foreach (var allowed in this.currencyAllowList)
+            {
+                if (currency.Contains(allowed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void SendDiscordTest()

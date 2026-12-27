@@ -21,5 +21,15 @@ namespace KillCounter
         public float PickupDetectRadiusGrid = 35f;
 
         public float HudBackgroundAlpha = 0.65f;
+
+        public bool EnablePriceTracking = true;
+
+        public bool SaveMapHistory = true;
+
+        public bool PlaySoundOnHighValuePickup = true;
+
+        public float HighValueExThreshold = 20f;
+
+        public string CustomSoundPath = string.Empty;
     }
 }

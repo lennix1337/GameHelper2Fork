@@ -25,5 +25,15 @@ namespace TradeAlerts
         public bool SendToDiscord = false;
 
         public float MinAmountFilter = 0f;
+
+        public bool PlaySoundOnAlert = true;
+
+        public string CustomSoundPath = string.Empty;
+
+        public string CurrencyFilter = string.Empty;
+
+        public string ItemRegexFilter = string.Empty;
+
+        public bool ShowBridgeStatusBadge = false;
     }
 }

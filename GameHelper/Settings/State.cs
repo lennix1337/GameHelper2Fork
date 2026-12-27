@@ -80,6 +80,11 @@ namespace GameHelper.Settings
         public bool HideOverlayFromCapture = false;
 
         /// <summary>
+        ///     Gets or sets a global kill-switch that blocks all simulated input and TCP-disconnect helpers.
+        /// </summary>
+        public bool ReadOnlyMode = false;
+
+        /// <summary>
         ///     Gets a value indicating whether to periodically check GitHub for a new release.
         /// </summary>
         public bool CheckForUpdates = true;

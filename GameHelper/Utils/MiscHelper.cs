@@ -108,7 +108,7 @@ namespace GameHelper.Utils
         /// <returns>Is the key actually pressed or not.</returns>
         public static bool KeyUp(VK key)
         {
-            if (Core.GHSettings.EnableControllerMode)
+            if (Core.GHSettings.ReadOnlyMode || Core.GHSettings.EnableControllerMode)
             {
                 return false;
             }
@@ -142,6 +142,11 @@ namespace GameHelper.Utils
         /// <param name="processId">process Id whos tcp connection to kill.</param>
         public static void KillTCPConnectionForProcess(uint processId)
         {
+            if (Core.GHSettings.ReadOnlyMode)
+            {
+                return;
+            }
+
             MibTcprowOwnerPid[] table;
             var afInet = 2;
             var buffSize = 0;

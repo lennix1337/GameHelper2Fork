@@ -27,6 +27,7 @@ namespace CampaignGuide
         private CampaignStep? currentStep;
         private bool uniqueBossNearby;
         private long nextScanTickMs;
+        private readonly System.Collections.Generic.List<(Vector2 WorldPos, float Height)> bossPositions = new();
 
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
 
@@ -97,7 +98,25 @@ namespace CampaignGuide
             if (this.Settings.ShowBossIndicator && nowMs >= this.nextScanTickMs)
             {
                 this.nextScanTickMs = nowMs + ScanIntervalMs;
-                this.uniqueBossNearby = CheckUniqueBossNearby();
+                this.UpdateUniqueBosses();
+            }
+
+            if (this.Settings.ShowBossIndicator && this.bossPositions.Count > 0)
+            {
+                var world = Core.States.InGameStateObject.CurrentWorldInstance;
+                var drawList = ImGui.GetBackgroundDrawList();
+                var textColor = ImGui.GetColorU32(new Vector4(1f, 0.3f, 0.3f, 1f));
+                var bgColor = ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.72f));
+                foreach (var (worldPos, height) in this.bossPositions)
+                {
+                    var screen = world.WorldToScreen(worldPos, height + 180f);
+                    var size = ImGui.CalcTextSize("BOSS");
+                    var min = screen - new Vector2((size.X * 0.5f) + 4f, size.Y + 4f);
+                    var max = min + size + new Vector2(8f, 4f);
+                    drawList.AddRectFilled(min, max, bgColor, 3f);
+                    drawList.AddRect(min, max, textColor, 3f);
+                    drawList.AddText(min + new Vector2(4f, 2f), textColor, "BOSS");
+                }
             }
 
             ImGui.SetNextWindowBgAlpha(Math.Clamp(this.Settings.HudBackgroundAlpha, 0.1f, 1.0f));
@@ -148,12 +167,15 @@ namespace CampaignGuide
             ImGui.End();
         }
 
-        private static bool CheckUniqueBossNearby()
+        private void UpdateUniqueBosses()
         {
+            this.bossPositions.Clear();
+            this.uniqueBossNearby = false;
+
             var area = Core.States.InGameStateObject.CurrentAreaInstance;
             if (area == null)
             {
-                return false;
+                return;
             }
 
             foreach (var kv in area.AwakeEntities)
@@ -171,11 +193,13 @@ namespace CampaignGuide
 
                 if (entity.TryGetComponent<ObjectMagicProperties>(out var omp) && omp.Rarity == Rarity.Unique)
                 {
-                    return true;
+                    this.uniqueBossNearby = true;
+                    if (entity.TryGetComponent<Render>(out var render))
+                    {
+                        this.bossPositions.Add((new Vector2(render.WorldPosition.X, render.WorldPosition.Y), render.WorldPosition.Z));
+                    }
                 }
             }
-
-            return false;
         }
     }
 }
