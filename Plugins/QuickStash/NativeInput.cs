@@ -82,6 +82,27 @@ namespace QuickStash
 
         internal static bool TryGetCursor(out POINT point) => GetCursorPos(out point);
 
+        internal static bool IsCtrlDown() => (GetAsyncKeyState(VkControl) & 0x8000) != 0;
+
+        /// <summary>
+        ///     Sends a single left mouse button down/up without touching Ctrl (used when the user holds Ctrl+LMB physically).
+        /// </summary>
+        internal static bool LeftClickOnly()
+        {
+            if (GameHelper.Core.GHSettings.ReadOnlyMode)
+            {
+                return false;
+            }
+
+            if (!SendOne(Mouse(MouseeventfLeftdown)))
+            {
+                return false;
+            }
+
+            Thread.Sleep(Random.Shared.Next(10, 22));
+            return SendOne(Mouse(MouseeventfLeftup));
+        }
+
         internal static bool MoveCursor(int x, int y) =>
             !GameHelper.Core.GHSettings.ReadOnlyMode && SetCursorPos(x, y);
 

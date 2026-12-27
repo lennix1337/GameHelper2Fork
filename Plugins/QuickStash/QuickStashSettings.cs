@@ -37,5 +37,17 @@ namespace QuickStash
 
         /// <summary>Inclusive upper bound (ms) of the per-click gap.</summary>
         public int MaxDelayMs = 100;
+
+        /// <summary>When true, holding Ctrl + Left Mouse Button rapidly repeats left clicks while sweeping items.</summary>
+        public bool HoldCtrlLmbRepeat = true;
+
+        /// <summary>Initial hold time (ms) before Ctrl + LMB starts repeating, so normal single Ctrl+clicks stay single.</summary>
+        public int HoldStartDelayMs = 150;
+
+        /// <summary>Inclusive lower bound (ms) between repeated clicks while holding Ctrl + LMB.</summary>
+        public int HoldMinDelayMs = 45;
+
+        /// <summary>Inclusive upper bound (ms) between repeated clicks while holding Ctrl + LMB.</summary>
+        public int HoldMaxDelayMs = 80;
     }
 }

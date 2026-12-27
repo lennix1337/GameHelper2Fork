@@ -26,6 +26,7 @@ namespace QuickStash
         private readonly object statusLock = new();
         private int busy;
         private string status = string.Empty;
+        private CtrlHoldClicker? holdClicker;
 
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
 
@@ -47,11 +48,15 @@ namespace QuickStash
             }
 
             this.NormalizeSettings();
+            this.holdClicker?.Dispose();
+            this.holdClicker = new CtrlHoldClicker(() => this.Settings, () => Volatile.Read(ref this.busy) != 0);
         }
 
         /// <inheritdoc />
         public override void OnDisable()
         {
+            this.holdClicker?.Dispose();
+            this.holdClicker = null;
         }
 
         /// <inheritdoc />
@@ -65,6 +70,8 @@ namespace QuickStash
         /// <inheritdoc />
         public override void DrawUI()
         {
+            this.holdClicker?.SetWantCaptureMouse(ImGui.GetIO().WantCaptureMouse);
+
             if (!Utils.IsKeyPressedAndNotTimeout(this.Settings.DumpKey, 400))
             {
                 return;
@@ -111,6 +118,38 @@ namespace QuickStash
             ImGuiHelper.ToolTip(this.PluginText.T(
                 "settings.delay.tooltip",
                 "After each click finishes, the cursor stays on that item for a new random time in this range, then moves."));
+
+            ImGui.Separator();
+            ImGui.Checkbox("Hold Ctrl + LMB to rapid-click items", ref this.Settings.HoldCtrlLmbRepeat);
+            ImGuiHelper.ToolTip("Hold Ctrl + Left Mouse Button and sweep over items to stash them rapidly. Disabled automatically when Core Read-only mode is ON.");
+
+            var holdStart = this.Settings.HoldStartDelayMs;
+            if (ImGui.SliderInt("Hold start delay (ms)##QSHoldStart", ref holdStart, 50, 500))
+            {
+                this.Settings.HoldStartDelayMs = holdStart;
+            }
+
+            var holdMin = this.Settings.HoldMinDelayMs;
+            var holdMax = this.Settings.HoldMaxDelayMs;
+            if (ImGui.SliderInt("Repeat min delay (ms)##QSHoldMin", ref holdMin, 15, 300))
+            {
+                this.Settings.HoldMinDelayMs = holdMin;
+                if (this.Settings.HoldMaxDelayMs < holdMin)
+                {
+                    this.Settings.HoldMaxDelayMs = holdMin;
+                }
+            }
+
+            if (ImGui.SliderInt("Repeat max delay (ms)##QSHoldMax", ref holdMax, 15, 300))
+            {
+                this.Settings.HoldMaxDelayMs = holdMax;
+                if (this.Settings.HoldMinDelayMs > holdMax)
+                {
+                    this.Settings.HoldMinDelayMs = holdMax;
+                }
+            }
+
+            ImGui.Separator();
 
             if (ImGui.Button(this.PluginText.T("settings.keep_none", "Keep none")))
             {
