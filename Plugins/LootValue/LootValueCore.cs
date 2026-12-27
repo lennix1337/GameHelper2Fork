@@ -132,6 +132,7 @@ namespace LootValue
         private readonly BuildSnapshotDiff buildSnapshot = new();
         private readonly List<TrashSlotCandidate> cachedTrashSlots = new();
         private readonly List<BulkTargetSlot> cachedBulkMapSlots = new();
+        private readonly Dictionary<string, (int X, int Y)> autoDetectedOrbs = new(StringComparer.OrdinalIgnoreCase);
         private DateTime nextBulkScanUtc = DateTime.MinValue;
         private string liveAngeMarketRatio = string.Empty;
         private string liveAngeOrderRatio = string.Empty;
@@ -2328,6 +2329,22 @@ namespace LootValue
             }
         }
 
+        private static string? MatchCraftingOrbKey(Item item)
+        {
+            var baseName = item.TryGetComponent<Base>(out var b) ? b.BaseItemName ?? string.Empty : string.Empty;
+            var path = item.Path ?? string.Empty;
+            var probe = baseName + " " + path;
+            if (probe.Contains("Transmutation", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Transmute";
+            if (probe.Contains("Augmentation", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Augment";
+            if (probe.Contains("Regal", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Regal";
+            if (probe.Contains("Exalted", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Exalt";
+            if (probe.Contains("Chaos Orb", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyChaos", StringComparison.OrdinalIgnoreCase)) return "Chaos";
+            if (probe.Contains("Alchemy", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Alch";
+            if (probe.Contains("Scouring", StringComparison.OrdinalIgnoreCase)) return "Scour";
+            if (probe.Contains("Vaal Orb", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyVaal", StringComparison.OrdinalIgnoreCase)) return "Vaal";
+            return null;
+        }
+
         private void UpdateAndDrawBulkAutomationPanel(
             IntPtr leftAddress,
             IntPtr rightAddress,
@@ -2342,41 +2359,47 @@ namespace LootValue
                 this.nextBulkScanUtc = now.AddMilliseconds(900);
                 this.cachedTrashSlots.Clear();
                 this.cachedBulkMapSlots.Clear();
+                this.autoDetectedOrbs.Clear();
 
-                if (rightAddress != IntPtr.Zero)
+                void ScanSlotList(IReadOnlyList<SlotInfo> slots, ScrollFrameState scroll, bool checkTrash)
                 {
-                    foreach (var sl in this.cachedRightSlots)
+                    foreach (var sl in slots)
                     {
                         if (sl.ItemAddress == IntPtr.Zero) continue;
-                        var pos = GetLiveSlotPosition(sl, rightScroll);
+                        var pos = GetLiveSlotPosition(sl, scroll);
+                        var centerY = pos.Y + (sl.Size.Y * 0.5f);
+                        if (centerY < scroll.ClipTop || centerY > scroll.ClipBottom) continue;
                         var it = ReadFreshItem(sl.ItemAddress);
-                        if (it != null && this.autoVendor.IsConfirmedTrash(it, sl.ValueEx, pos, rightPanelPos, this.Settings))
+                        if (it == null) continue;
+
+                        if (checkTrash && this.autoVendor.IsConfirmedTrash(it, sl.ValueEx, pos, rightPanelPos, this.Settings))
                         {
                             this.cachedTrashSlots.Add(new TrashSlotCandidate(sl.ItemAddress, pos, sl.Size));
                         }
-                    }
-                }
 
-                if (leftAddress != IntPtr.Zero)
-                {
-                    foreach (var sl in this.cachedLeftSlots)
-                    {
-                        if (sl.ItemAddress == IntPtr.Zero) continue;
-                        var pos = GetLiveSlotPosition(sl, leftScroll);
-                        var centerY = pos.Y + (sl.Size.Y * 0.5f);
-                        if (centerY < leftScroll.ClipTop || centerY > leftScroll.ClipBottom) continue;
-                        var it = ReadFreshItem(sl.ItemAddress);
-                        if (it == null) continue;
-                        var path = it.Path ?? string.Empty;
-                        if (path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
-                            path.Contains("Tablet", StringComparison.OrdinalIgnoreCase))
+                        var cx = winArea.Left + (int)MathF.Round(pos.X + (sl.Size.X * 0.5f));
+                        var cy = winArea.Top + (int)MathF.Round(pos.Y + (sl.Size.Y * 0.5f));
+
+                        var orbKey = MatchCraftingOrbKey(it);
+                        if (orbKey != null && !this.autoDetectedOrbs.ContainsKey(orbKey))
                         {
-                            var cx = winArea.Left + (int)MathF.Round(pos.X + (sl.Size.X * 0.5f));
-                            var cy = winArea.Top + (int)MathF.Round(pos.Y + (sl.Size.Y * 0.5f));
+                            this.autoDetectedOrbs[orbKey] = (cx, cy);
+                        }
+
+                        var path = it.Path ?? string.Empty;
+                        var baseName = it.TryGetComponent<Base>(out var b) ? b.BaseItemName ?? string.Empty : string.Empty;
+                        if (path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
+                            baseName.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
+                            path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
+                            baseName.Contains("Tablet", StringComparison.OrdinalIgnoreCase))
+                        {
                             this.cachedBulkMapSlots.Add(new BulkTargetSlot(sl.ItemAddress, cx, cy));
                         }
                     }
                 }
+
+                if (rightAddress != IntPtr.Zero) ScanSlotList(this.cachedRightSlots, rightScroll, checkTrash: true);
+                if (leftAddress != IntPtr.Zero) ScanSlotList(this.cachedLeftSlots, leftScroll, checkTrash: false);
             }
 
             if (rightAddress != IntPtr.Zero && this.autoVendor.ShowTrashPreview)
@@ -2410,9 +2433,9 @@ namespace LootValue
                 ImGui.SameLine();
                 if (this.autoVendor.IsRunning)
                 {
-                    if (ImGui.SmallButton("■ Parar (ESC)##AvStop")) this.autoVendor.Stop();
+                    if (ImGui.SmallButton("Parar (ESC)##AvStop")) this.autoVendor.Stop();
                 }
-                else if (ImGui.SmallButton("▶ Vender/Desencantar (F6)##AvStart"))
+                else if (ImGui.SmallButton("Vender/Desencantar (F6)##AvStart"))
                 {
                     this.autoVendor.Start(this.cachedTrashSlots);
                 }
@@ -2420,25 +2443,31 @@ namespace LootValue
             ImGui.TextDisabled($"Vendor: {this.autoVendor.Status}");
 
             ImGui.Separator();
-            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} na aba)");
-            ImGui.SetNextItemWidth(65f);
-            ImGui.InputInt("Min Mods##BrMin", ref this.bulkRoller.MinWaystoneMods);
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} detectados)");
+            var mergedOrbs = this.autoCraft.GetOrbSlotsSnapshot();
+            foreach (var (k, v) in this.autoDetectedOrbs) mergedOrbs[k] = v;
+            ImGui.TextDisabled(mergedOrbs.Count > 0
+                ? $"Orbs auto: {string.Join(", ", mergedOrbs.Keys)}"
+                : "Orbs: nenhum visível na aba/inv (ou calibre em Alt+C)");
+
+            ImGui.SetNextItemWidth(52f);
+            ImGui.DragInt("Min Mods##BrMin", ref this.bulkRoller.MinWaystoneMods, 0.2f, 2, 6);
             ImGui.SameLine();
             ImGui.Checkbox("Vaal T15->T16##BrVaal", ref this.bulkRoller.VaalT15ToT16);
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(65f);
-            ImGui.InputInt("Max Orbs##BrOrbs", ref this.bulkRoller.MaxTotalOrbs);
+            ImGui.SetNextItemWidth(62f);
+            ImGui.DragInt("Max Orbs##BrOrbs", ref this.bulkRoller.MaxTotalOrbs, 1f, 1, 500);
             if (!Core.GHSettings.ReadOnlyMode)
             {
                 if (this.bulkRoller.IsRunning)
                 {
-                    if (ImGui.SmallButton("■ Parar Roller (ESC)##BrStop")) this.bulkRoller.Stop();
+                    if (ImGui.SmallButton("Parar Roller (ESC)##BrStop")) this.bulkRoller.Stop();
                 }
-                else if (ImGui.SmallButton("▶ Rolar Aba Aberta##BrStart"))
+                else if (ImGui.SmallButton("Rolar Mapas/Tablets##BrStart"))
                 {
                     this.bulkRoller.Start(
                         this.cachedBulkMapSlots,
-                        this.autoCraft.GetOrbSlotsSnapshot(),
+                        mergedOrbs,
                         this.Settings.DangerousMapModPatterns);
                 }
             }
@@ -3197,14 +3226,14 @@ namespace LootValue
                 }
                 else if (this.autoCraft.IsRunning)
                 {
-                    if (ImGui.Button("■ PARAR (ESC / F8)##AcStop", new Vector2(-1f, 0f)))
+                    if (ImGui.Button("PARAR (ESC / F8)##AcStop", new Vector2(-1f, 0f)))
                     {
                         this.autoCraft.Stop();
                     }
                 }
                 else
                 {
-                    if (ImGui.Button("▶ AUTO-ROLL (F8)##AcStart", new Vector2(-1f, 0f)))
+                    if (ImGui.Button("AUTO-ROLL (F8)##AcStart", new Vector2(-1f, 0f)))
                     {
                         this.autoCraft.Start(this.Settings.CraftTargetPatterns);
                     }
@@ -3863,14 +3892,14 @@ namespace LootValue
             }
             else if (this.angeAuto.IsRunning)
             {
-                if (ImGui.Button("■ PARAR AUTO-TRADER (ESC / F9)##AngStop"))
+                if (ImGui.Button("PARAR AUTO-TRADER (ESC / F9)##AngStop"))
                 {
                     this.angeAuto.Stop();
                 }
             }
             else
             {
-                if (ImGui.Button("▶ EXECUTAR FILA (F9)##AngStart"))
+                if (ImGui.Button("EXECUTAR FILA (F9)##AngStart"))
                 {
                     this.angeAuto.Start(
                         () => this.isAlvaExchangeOpen,
@@ -3912,14 +3941,14 @@ namespace LootValue
 
             if (this.angeAuto.IsDaemonRunning)
             {
-                if (ImGui.Button("■ PARAR DAEMON (ESC / F9)##DmStop"))
+                if (ImGui.Button("PARAR DAEMON (ESC / F9)##DmStop"))
                 {
                     this.angeAuto.Stop();
                 }
             }
             else if (!Core.GHSettings.ReadOnlyMode)
             {
-                if (ImGui.Button("▶ INICIAR DAEMON MARKET-MAKER##DmStart"))
+                if (ImGui.Button("INICIAR DAEMON MARKET-MAKER##DmStart"))
                 {
                     this.angeAuto.StartMarketMakerDaemon(
                         daemonItem,

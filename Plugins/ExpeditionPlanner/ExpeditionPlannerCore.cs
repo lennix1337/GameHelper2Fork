@@ -1193,9 +1193,9 @@ namespace ExpeditionPlanner
                 {
                     if (this.autoPlacer.IsRunning)
                     {
-                        if (ImGui.SmallButton("■ Parar Explosivos (ESC/F4)##ExpStop")) this.autoPlacer.Stop();
+                        if (ImGui.SmallButton("Parar Explosivos (ESC/F4)##ExpStop")) this.autoPlacer.Stop();
                     }
-                    else if (ImGui.SmallButton("▶ Auto-Colocar Explosivos (F4)##ExpStart"))
+                    else if (ImGui.SmallButton("Auto-Colocar Explosivos (F4)##ExpStart"))
                     {
                         this.autoPlacer.Start(blasts, Core.States.InGameStateObject.CurrentWorldInstance, this.Settings.PlaceExplosiveVk);
                     }

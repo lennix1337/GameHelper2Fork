@@ -121,7 +121,7 @@ namespace WorldDrawing
             var targetY = winArea.Top + (int)MathF.Round(safeSpotScreen.Y);
             var dodgeVk = settings.UltraInstinctDodgeVk > 0 ? settings.UltraInstinctDodgeVk : 0x20;
 
-            this.flashText = "⚡ ULTRA INSTINCT DODGE!";
+            this.flashText = "ULTRA INSTINCT DODGE!";
             this.flashColor = 0xFF33EEFFu;
             this.flashUntilMs = nowMs + 850;
 
@@ -168,7 +168,7 @@ namespace WorldDrawing
             this.lastBurstMs = nowMs;
             var burstVk = settings.UltraInstinctBurstVk > 0 ? settings.UltraInstinctBurstVk : 0x52;
 
-            this.flashText = $"⚡ BURST SYNC! ({reasonTag})";
+            this.flashText = $"BURST SYNC! ({reasonTag})";
             this.flashColor = 0xFF00D7FFu;
             this.flashUntilMs = nowMs + 1150;
 
