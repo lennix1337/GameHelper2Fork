@@ -16,6 +16,10 @@ dotnet build GameOverlay.sln -c Release       # or -c Debug while developing
 ```
 
 - **Output / run dir:** `GameHelper\bin\<Config>\net10.0-windows\win-x64\`. Launch `Launcher.exe` from there (it locates and starts `GameHelper.exe`). Run with the same privilege level as the game — if the game is elevated, run elevated, or the overlay won't attach.
+- Close any running overlay before building `Release` or editing runtime `settings.txt` (it overwrites config files on exit).
+- `Launcher.exe` requires elevation and spawns the randomized executable with `WorkingDirectory = gameHelperDir`. `GameHelper/Program.cs` also calls `Directory.SetCurrentDirectory(AppContext.BaseDirectory)` at startup before `State` resolves relative `configs/` and `Plugins/` paths.
+- From automated shells/agents, launch detached via `explorer.exe 'E:\Projetos\GameHelper2Fork\GameHelper\bin\Release\net10.0-windows\win-x64\Launcher.exe'` (or `explorer.exe 'C:\Users\swluc\Desktop\GameHelper2.lnk'`), because `Start-Process` children terminate with the shell job object. Because the process runs elevated, verify startup from a non-elevated shell using the randomized exe name in `tempFileLocations.dat` plus updated timestamps in `configs\plugins.json` and `Plugins\*\config\settings.txt` (`Win32_Process.ExecutablePath` and `Process.Modules` are hidden without elevation).
+- Do **not** upgrade `SixLabors.ImageSharp` past `3.1.12` (3.2.x fails build on license check; the `NU1902`/`NU1903` warnings are expected).
 - `NuGet.config` (repo root) adds the `veldrid-prereleases` myget feed required by `ClickableTransparentOverlay`.
 
 ## Architecture
@@ -81,5 +85,5 @@ See the `patch-day-offset-recovery` and `ghidra-mcp-setup` entries in Claude mem
 - File-scoped `using` inside the namespace block, XML doc comments, `// <copyright>` header on each file. Nullable enabled; `1591` (missing-doc) warning suppressed.
 - Code comments referencing `F-0xx` / audit findings point to a prior security/correctness audit — preserve the reasoning when touching that code (e.g. the no-`Environment.Exit` rule in `Program.cs`, the ALC unload dance in `PManager`).
 - `AutoHotKeyTrigger`'s `DynamicCondition` keeps `AllowNewToEvaluateAnyType = false` so imported profile JSONs cannot instantiate arbitrary .NET types.
-- `GameOverlay.sln` builds 15 plugins: `Atlas2`, `AutoHotKeyTrigger`, `CampaignGuide`, `ExpeditionPlanner`, `HealthBars`, `KillCounter`, `LootValue`, `PickupHelper`, `PlayerBuffBar`, `PreloadAlert`, `QuickStash`, `Radar`, `RitualWispAlert`, `SekhemaHelper`, and `TradeAlerts` (whose read-only MV3 browser extension is staged under `Plugins\TradeAlerts\Extension\`). `SamplePluginTemplate` and `WorldDrawing` exist in the repo but aren't built by the main solution by default.
+- `GameOverlay.sln` builds 16 plugins: `Atlas2`, `AutoHotKeyTrigger`, `CampaignGuide`, `ExpeditionPlanner`, `HealthBars`, `KillCounter`, `LootValue`, `PickupHelper`, `PlayerBuffBar`, `PreloadAlert`, `QuickStash`, `Radar`, `RitualWispAlert`, `SekhemaHelper`, `TradeAlerts` (whose read-only MV3 browser extension is staged under `Plugins\TradeAlerts\Extension\`), and `WorldDrawing`. Only `SamplePluginTemplate` is excluded from the main solution.
 - Read-only helper rules: `KillCounter`, `ExpeditionPlanner`, `CampaignGuide`, and `TradeAlerts` (alert-only WebSocket bridge on `127.0.0.1:12345-12349`, no cookies or clicks) never write game memory, patch GGPK files, or automate input.
