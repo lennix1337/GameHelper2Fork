@@ -196,7 +196,7 @@ namespace KillCounter
             }
 
             var nowMs = Environment.TickCount64;
-            if (nowMs >= this.nextScanTickMs)
+            if (Core.Process.Foreground && nowMs >= this.nextScanTickMs)
             {
                 this.nextScanTickMs = nowMs + ScanIntervalMs;
                 this.ScanEntities();

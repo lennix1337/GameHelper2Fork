@@ -95,7 +95,8 @@ namespace CampaignGuide
             }
 
             var nowMs = Environment.TickCount64;
-            if (this.Settings.ShowBossIndicator && nowMs >= this.nextScanTickMs)
+            var inCombatArea = !areaDetails.IsTown && !areaDetails.IsHideout;
+            if (Core.Process.Foreground && inCombatArea && this.Settings.ShowBossIndicator && nowMs >= this.nextScanTickMs)
             {
                 this.nextScanTickMs = nowMs + ScanIntervalMs;
                 this.UpdateUniqueBosses();

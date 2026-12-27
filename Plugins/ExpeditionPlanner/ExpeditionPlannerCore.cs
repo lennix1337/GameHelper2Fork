@@ -5,9 +5,12 @@
 namespace ExpeditionPlanner
 {
     using System;
+    using System.Collections.Concurrent;
     using System.Collections.Generic;
     using System.IO;
+    using System.Linq;
     using System.Numerics;
+    using System.Threading.Tasks;
     using Coroutine;
     using GameHelper;
     using GameHelper.CoroutineEvents;
@@ -17,27 +20,39 @@ namespace ExpeditionPlanner
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
     using GameHelper.Utils;
+    using GameOffsets.Objects.UiElement;
     using ImGuiNET;
     using Newtonsoft.Json;
 
     /// <summary>
-    ///     Read-only Expedition explosive chain and remnant planner with 3D world overlay.
+    ///     Read-only Expedition explosive chain and remnant planner with 3D world overlay,
+    ///     Tab Large Map projection, persistent AreaHash cache, and background sleeping-entity scan + solver.
     /// </summary>
     public sealed class ExpeditionPlannerCore : PCore<ExpeditionPlannerSettings>
     {
         private const int ScanIntervalMs = 250;
+        private const int SleepingScanIntervalMs = 1500;
         private const int CircleSegments = 24;
+        private const double CameraAngle = 38.7 * Math.PI / 180.0;
+        private const float LargeMapScaleBaseline = 0.187812f;
 
-        private readonly List<ExpeditionTarget> targets = new();
-        private readonly List<Vector2> alreadyPlaced = new();
-        private List<PlannedBlast> plannedBlasts = new();
+        private readonly Dictionary<uint, ExpeditionTarget> cachedTargets = new();
+        private readonly Dictionary<uint, Vector2> cachedPlaced = new();
+        private readonly Dictionary<(string Text, int SizeBucket), Vector2> textSizeCache = new();
+        private readonly ConcurrentQueue<(uint Id, ExpeditionTarget Target, bool IsDetonator, bool IsExplosive, float Height)> sleepingMatches = new();
+
+        private volatile PlannedBlast[] plannedBlasts = Array.Empty<PlannedBlast>();
         private string[] dangerousKeywords = Array.Empty<string>();
         private string[] goodKeywords = Array.Empty<string>();
+        private string observedAreaHash = string.Empty;
         private Vector2? detonatorWorld;
         private float detonatorHeight;
         private long nextScanTickMs;
+        private long nextSleepingScanTickMs;
         private bool forceRecompute = true;
         private int lastSignature;
+        private Task? pendingSleepingScan;
+        private Task? pendingPlanTask;
 
         private ActiveCoroutine? onAreaChangeCoroutine;
 
@@ -82,6 +97,8 @@ namespace ExpeditionPlanner
         {
             ImGui.Checkbox("Enabled", ref this.Settings.Enabled);
             ImGui.Checkbox("Show World Overlay", ref this.Settings.ShowWorldOverlay);
+            ImGui.Checkbox("Show Large Map (Tab) Overlay", ref this.Settings.ShowLargeMapOverlay);
+            ImGui.Checkbox("Scan Sleeping Entities (beyond bubble)", ref this.Settings.ScanSleepingEntities);
             ImGui.Checkbox("Show Blast Circles", ref this.Settings.ShowBlastCircles);
             ImGui.Checkbox("Show Chain Lines", ref this.Settings.ShowChainLines);
             ImGui.Checkbox("Show Remnant Badges", ref this.Settings.ShowRemnantBadges);
@@ -135,15 +152,39 @@ namespace ExpeditionPlanner
                 return;
             }
 
-            var nowMs = Environment.TickCount64;
-            if (this.forceRecompute || nowMs >= this.nextScanTickMs)
+            var areaDetails = Core.States.InGameStateObject.CurrentWorldInstance.AreaDetails;
+            if (areaDetails.IsTown || areaDetails.IsHideout)
             {
-                this.nextScanTickMs = nowMs + ScanIntervalMs;
-                this.ScanAndPlan();
-                this.forceRecompute = false;
+                return;
             }
 
-            if (this.targets.Count == 0 && !this.detonatorWorld.HasValue)
+            var area = Core.States.InGameStateObject.CurrentAreaInstance;
+            if (area == null)
+            {
+                return;
+            }
+
+            if (!string.Equals(area.AreaHash, this.observedAreaHash, StringComparison.Ordinal))
+            {
+                this.ResetAreaCache(area.AreaHash);
+            }
+
+            this.DrainSleepingMatches();
+
+            var nowMs = Environment.TickCount64;
+            if (Core.Process.Foreground && (this.forceRecompute || nowMs >= this.nextScanTickMs))
+            {
+                this.nextScanTickMs = nowMs + ScanIntervalMs;
+                this.ScanAwakeAndSchedulePlan(area);
+            }
+
+            if (Core.Process.Foreground && this.Settings.ScanSleepingEntities && nowMs >= this.nextSleepingScanTickMs)
+            {
+                this.nextSleepingScanTickMs = nowMs + SleepingScanIntervalMs;
+                this.StartSleepingScan(area);
+            }
+
+            if (this.cachedTargets.Count == 0 && !this.detonatorWorld.HasValue)
             {
                 return;
             }
@@ -151,6 +192,11 @@ namespace ExpeditionPlanner
             if (this.Settings.ShowWorldOverlay)
             {
                 this.DrawWorldOverlay();
+            }
+
+            if (this.Settings.ShowLargeMapOverlay)
+            {
+                this.DrawLargeMapOverlay(area);
             }
 
             if (this.Settings.ShowSummaryWindow)
@@ -164,14 +210,25 @@ namespace ExpeditionPlanner
             while (true)
             {
                 yield return new Wait(RemoteEvents.AreaChanged);
-                this.targets.Clear();
-                this.alreadyPlaced.Clear();
-                this.plannedBlasts.Clear();
-                this.detonatorWorld = null;
-                this.detonatorHeight = 0f;
-                this.lastSignature = 0;
-                this.forceRecompute = true;
+                this.ResetAreaCache(string.Empty);
             }
+        }
+
+        private void ResetAreaCache(string newAreaHash)
+        {
+            this.observedAreaHash = newAreaHash;
+            this.cachedTargets.Clear();
+            this.cachedPlaced.Clear();
+            while (this.sleepingMatches.TryDequeue(out _))
+            {
+            }
+
+            this.plannedBlasts = Array.Empty<PlannedBlast>();
+            this.detonatorWorld = null;
+            this.detonatorHeight = 0f;
+            this.lastSignature = 0;
+            this.forceRecompute = true;
+            this.nextSleepingScanTickMs = 0;
         }
 
         private void RebuildKeywordLists()
@@ -182,29 +239,108 @@ namespace ExpeditionPlanner
 
         private static string[] SplitKeywords(string raw)
         {
-            if (string.IsNullOrWhiteSpace(raw))
-            {
-                return Array.Empty<string>();
-            }
-
-            var parts = raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            return parts;
+            return string.IsNullOrWhiteSpace(raw)
+                ? Array.Empty<string>()
+                : raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
 
-        private void ScanAndPlan()
+        private void DrainSleepingMatches()
         {
-            var area = Core.States.InGameStateObject.CurrentAreaInstance;
-            if (area == null)
+            var added = false;
+            while (this.sleepingMatches.TryDequeue(out var m))
+            {
+                if (m.IsDetonator && !this.detonatorWorld.HasValue)
+                {
+                    this.detonatorWorld = m.Target.WorldPos;
+                    this.detonatorHeight = m.Height;
+                    added = true;
+                }
+                else if (m.IsExplosive && this.cachedPlaced.TryAdd(m.Id, m.Target.WorldPos))
+                {
+                    added = true;
+                }
+                else if (!m.IsDetonator && !m.IsExplosive && this.cachedTargets.TryAdd(m.Id, m.Target))
+                {
+                    added = true;
+                }
+            }
+
+            if (added)
+            {
+                this.forceRecompute = true;
+            }
+        }
+
+        private void StartSleepingScan(AreaInstance area)
+        {
+            if (this.pendingSleepingScan != null && !this.pendingSleepingScan.IsCompleted)
             {
                 return;
             }
 
-            this.targets.Clear();
-            this.alreadyPlaced.Clear();
-            this.detonatorWorld = null;
-            this.detonatorHeight = 0f;
+            var expectedHash = this.observedAreaHash;
+            this.pendingSleepingScan = Task.Run(() =>
+            {
+                try
+                {
+                    area.ScanSleepingEntities(
+                        path => path.Contains("Expedition", StringComparison.OrdinalIgnoreCase),
+                        (_, entity) =>
+                        {
+                            if (!string.Equals(this.observedAreaHash, expectedHash, StringComparison.Ordinal))
+                            {
+                                return;
+                            }
 
-            var sig = new HashCode();
+                            if (!entity.TryGetComponent<Render>(out var render))
+                            {
+                                return;
+                            }
+
+                            var path = entity.Path ?? string.Empty;
+                            var worldPos = new Vector2(render.WorldPosition.X, render.WorldPosition.Y);
+                            var height = render.WorldPosition.Z;
+
+                            if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase) ||
+                                path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
+                            {
+                                this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Marker, 0f, false, false, "DET"), true, false, height));
+                            }
+                            else if (path.Contains("Explosive", StringComparison.OrdinalIgnoreCase))
+                            {
+                                this.sleepingMatches.Enqueue((entity.Id, new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Marker, 0f, false, false, "EXP"), false, true, height));
+                            }
+                            else if (path.Contains("Remnant", StringComparison.OrdinalIgnoreCase) ||
+                                     path.Contains("Relic", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var target = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, this.Settings.RemnantWeight, false, false, "Remnant");
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, height));
+                            }
+                            else if (path.Contains("ExpeditionMarker", StringComparison.OrdinalIgnoreCase))
+                            {
+                                var isRunic = path.Contains("Runic", StringComparison.OrdinalIgnoreCase);
+                                var kind = isRunic ? ExpeditionTargetKind.RunicMonster : ExpeditionTargetKind.Marker;
+                                var weight = isRunic ? this.Settings.RunicMonsterWeight : this.Settings.ChestWeight;
+                                var target = new ExpeditionTarget(entity.Id, worldPos, height, kind, weight, false, false, isRunic ? "Runic" : "Marker");
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, height));
+                            }
+                            else if (entity.EntitySubtype == EntitySubtypes.ExpeditionChest)
+                            {
+                                var target = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Chest, this.Settings.ChestWeight, false, false, "Chest");
+                                this.sleepingMatches.Enqueue((entity.Id, target, false, false, height));
+                            }
+                        });
+                }
+                catch
+                {
+                    // Torn reads during area transition are safely ignored.
+                }
+            });
+        }
+
+        private void ScanAwakeAndSchedulePlan(AreaInstance area)
+        {
+            var changed = false;
 
             foreach (var kv in area.AwakeEntities)
             {
@@ -228,16 +364,23 @@ namespace ExpeditionPlanner
                     if (path.Contains("Detonator", StringComparison.OrdinalIgnoreCase) ||
                         path.Contains("Expedition2Encounter", StringComparison.OrdinalIgnoreCase))
                     {
-                        this.detonatorWorld = worldPos;
-                        this.detonatorHeight = height;
-                        sig.Add(entity.Id);
+                        if (!this.detonatorWorld.HasValue || Vector2.DistanceSquared(this.detonatorWorld.Value, worldPos) > 1f)
+                        {
+                            this.detonatorWorld = worldPos;
+                            this.detonatorHeight = height;
+                            changed = true;
+                        }
+
                         continue;
                     }
 
                     if (path.Contains("Explosive", StringComparison.OrdinalIgnoreCase))
                     {
-                        this.alreadyPlaced.Add(worldPos);
-                        sig.Add(entity.Id);
+                        if (this.cachedPlaced.TryAdd(entity.Id, worldPos))
+                        {
+                            changed = true;
+                        }
+
                         continue;
                     }
 
@@ -245,10 +388,16 @@ namespace ExpeditionPlanner
                         path.Contains("Relic", StringComparison.OrdinalIgnoreCase))
                     {
                         var (score, isDangerous, isGood, label) = this.EvaluateRemnant(entity);
-                        this.targets.Add(new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, score, isDangerous, isGood, label));
-                        sig.Add(entity.Id);
-                        sig.Add(isDangerous);
-                        sig.Add(isGood);
+                        var updated = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Remnant, score, isDangerous, isGood, label);
+                        if (!this.cachedTargets.TryGetValue(entity.Id, out var prev) ||
+                            prev.IsDangerous != updated.IsDangerous ||
+                            prev.IsGood != updated.IsGood ||
+                            prev.Label != updated.Label)
+                        {
+                            this.cachedTargets[entity.Id] = updated;
+                            changed = true;
+                        }
+
                         continue;
                     }
 
@@ -257,23 +406,53 @@ namespace ExpeditionPlanner
                         var isRunic = path.Contains("Runic", StringComparison.OrdinalIgnoreCase);
                         var kind = isRunic ? ExpeditionTargetKind.RunicMonster : ExpeditionTargetKind.Marker;
                         var weight = isRunic ? this.Settings.RunicMonsterWeight : this.Settings.ChestWeight;
-                        this.targets.Add(new ExpeditionTarget(entity.Id, worldPos, height, kind, weight, false, false, isRunic ? "Runic" : "Marker"));
-                        sig.Add(entity.Id);
+                        var target = new ExpeditionTarget(entity.Id, worldPos, height, kind, weight, false, false, isRunic ? "Runic" : "Marker");
+                        if (this.cachedTargets.TryAdd(entity.Id, target))
+                        {
+                            changed = true;
+                        }
+
                         continue;
                     }
                 }
 
                 if (entity.EntitySubtype == EntitySubtypes.ExpeditionChest)
                 {
-                    this.targets.Add(new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Chest, this.Settings.ChestWeight, false, false, "Chest"));
-                    sig.Add(entity.Id);
+                    var target = new ExpeditionTarget(entity.Id, worldPos, height, ExpeditionTargetKind.Chest, this.Settings.ChestWeight, false, false, "Chest");
+                    if (this.cachedTargets.TryAdd(entity.Id, target))
+                    {
+                        changed = true;
+                    }
                 }
             }
 
-            if (this.targets.Count == 0 && !this.detonatorWorld.HasValue)
+            if (this.cachedTargets.Count == 0 && !this.detonatorWorld.HasValue)
             {
-                this.plannedBlasts.Clear();
+                this.plannedBlasts = Array.Empty<PlannedBlast>();
                 this.lastSignature = 0;
+                this.forceRecompute = false;
+                return;
+            }
+
+            var sig = new HashCode();
+            sig.Add(this.cachedTargets.Count);
+            sig.Add(this.cachedPlaced.Count);
+            sig.Add(this.detonatorWorld.HasValue);
+            foreach (var t in this.cachedTargets.Values)
+            {
+                sig.Add(t.Id);
+                sig.Add(t.IsDangerous);
+                sig.Add(t.IsGood);
+            }
+
+            var currentSig = sig.ToHashCode();
+            if (!this.forceRecompute && !changed && currentSig == this.lastSignature)
+            {
+                return;
+            }
+
+            if (this.pendingPlanTask != null && !this.pendingPlanTask.IsCompleted)
+            {
                 return;
             }
 
@@ -289,22 +468,41 @@ namespace ExpeditionPlanner
                 return;
             }
 
-            var currentSig = sig.ToHashCode();
-            if (!this.forceRecompute && currentSig == this.lastSignature)
-            {
-                return;
-            }
-
             this.lastSignature = currentSig;
-            var left = Math.Max(0, this.Settings.MaxExplosives - this.alreadyPlaced.Count);
-            this.plannedBlasts = ExpeditionSolver.Plan(
-                start.Value,
-                this.alreadyPlaced,
-                left,
-                this.targets,
-                area.GridWalkableData,
-                area.TerrainMetadata.BytesPerRow,
-                this.Settings);
+            this.forceRecompute = false;
+
+            var targetSnapshot = this.cachedTargets.Values.ToArray();
+            var placedSnapshot = this.cachedPlaced.Values.ToArray();
+            var walkableSnapshot = area.GridWalkableData;
+            var bytesPerRow = area.TerrainMetadata.BytesPerRow;
+            var settingsSnapshot = this.Settings;
+            var startValue = start.Value;
+            var expectedHash = this.observedAreaHash;
+            var left = Math.Max(0, this.Settings.MaxExplosives - placedSnapshot.Length);
+
+            this.pendingPlanTask = Task.Run(() =>
+            {
+                try
+                {
+                    var result = ExpeditionSolver.Plan(
+                        startValue,
+                        placedSnapshot,
+                        left,
+                        targetSnapshot,
+                        walkableSnapshot,
+                        bytesPerRow,
+                        settingsSnapshot);
+
+                    if (string.Equals(this.observedAreaHash, expectedHash, StringComparison.Ordinal))
+                    {
+                        this.plannedBlasts = result.ToArray();
+                    }
+                }
+                catch
+                {
+                    // Ignore transient errors during area change.
+                }
+            });
         }
 
         private (float Score, bool IsDangerous, bool IsGood, string Label) EvaluateRemnant(Entity entity)
@@ -374,19 +572,20 @@ namespace ExpeditionPlanner
             var font = ImGui.GetFont();
             var fontSize = ImGui.GetFontSize() * Math.Clamp(this.Settings.BadgeFontScale, 1.0f, 2.5f);
 
-            var prevWorld = this.alreadyPlaced.Count > 0 ? this.alreadyPlaced[^1] : this.detonatorWorld;
+            var blasts = this.plannedBlasts;
+            var prevWorld = this.GetLastPlacedOrDetonator();
             var prevHeight = this.detonatorHeight;
 
             if (this.detonatorWorld.HasValue)
             {
                 var detScreen = world.WorldToScreen(this.detonatorWorld.Value, this.detonatorHeight);
-                DrawBadgePill(drawList, font, fontSize * 0.9f, detScreen, "DET", new Vector4(1f, 0.85f, 0.2f, 1f));
+                this.DrawBadgePill(drawList, font, fontSize * 0.9f, detScreen, "DET", new Vector4(1f, 0.85f, 0.2f, 1f));
             }
 
-            var totalBlasts = this.plannedBlasts.Count;
+            var totalBlasts = blasts.Length;
             for (var i = 0; i < totalBlasts; i++)
             {
-                var blast = this.plannedBlasts[i];
+                var blast = blasts[i];
                 var isFirst = i == 0;
                 var isLast = i == totalBlasts - 1 && totalBlasts > 1;
                 var baseColor = GetBlastColor(isFirst, isLast);
@@ -428,7 +627,7 @@ namespace ExpeditionPlanner
                     label += " !";
                 }
 
-                DrawBadgePill(drawList, font, fontSize, centerScreen, label, baseColor);
+                this.DrawBadgePill(drawList, font, fontSize, centerScreen, label, baseColor);
 
                 prevWorld = blast.WorldPos;
                 prevHeight = blast.Height;
@@ -436,7 +635,7 @@ namespace ExpeditionPlanner
 
             if (this.Settings.ShowRemnantBadges)
             {
-                foreach (var target in this.targets)
+                foreach (var target in this.cachedTargets.Values)
                 {
                     if (target.Kind != ExpeditionTargetKind.Remnant)
                     {
@@ -449,7 +648,7 @@ namespace ExpeditionPlanner
                         : target.IsGood
                             ? new Vector4(0.3f, 1f, 0.45f, 1f)
                             : new Vector4(1f, 0.88f, 0.35f, 1f);
-                    var textSize = ImGui.CalcTextSize(target.Label);
+                    var textSize = this.GetCachedTextSize(font, ImGui.GetFontSize(), target.Label);
                     var min = screen - new Vector2((textSize.X * 0.5f) + 4f, textSize.Y + 8f);
                     var max = min + textSize + new Vector2(8f, 4f);
                     drawList.AddRectFilled(min, max, ImGui.GetColorU32(new Vector4(0f, 0f, 0f, 0.80f)), 4f);
@@ -457,6 +656,115 @@ namespace ExpeditionPlanner
                     drawList.AddText(min + new Vector2(4f, 2f), ImGui.GetColorU32(color), target.Label);
                 }
             }
+        }
+
+        private void DrawLargeMapOverlay(AreaInstance area)
+        {
+            var ui = Core.States.InGameStateObject.GameUi;
+            var large = ui.LargeMap;
+            if (!large.IsVisible || ui.WorldMapPanel.IsVisible || ui.IsAnyLargePanelOpen)
+            {
+                return;
+            }
+
+            if (!area.Player.TryGetComponent<Render>(out var player))
+            {
+                return;
+            }
+
+            var zoom = large.Zoom * LargeMapScaleBaseline;
+            var baseRes = UiElementBaseFuncs.BaseResolution;
+            var diagonal = Math.Sqrt((baseRes.X * baseRes.X) + (baseRes.Y * baseRes.Y)) * large.Size.Y / baseRes.Y;
+            if (zoom <= 0 || diagonal <= 0)
+            {
+                return;
+            }
+
+            var center = large.Center + large.Shift + large.DefaultShift + new Vector2(0.6f, 0.3f);
+            var mapScale = 240f / zoom;
+            var cos = (float)(diagonal * Math.Cos(CameraAngle) / mapScale);
+            var sin = (float)(diagonal * Math.Sin(CameraAngle) / mapScale);
+            var playerGrid = new Vector2(player.GridPosition.X, player.GridPosition.Y);
+            var playerHeight = player.TerrainHeight;
+
+            Vector2 WorldToMap(Vector2 worldPos, float height)
+            {
+                var grid = worldPos / ExpeditionSolver.WorldUnitsPerCell;
+                var delta = grid - playerGrid;
+                var dz = (height - playerHeight) / ExpeditionSolver.WorldUnitsPerCell;
+                return center + new Vector2((delta.X - delta.Y) * cos, (dz - (delta.X + delta.Y)) * sin);
+            }
+
+            var drawList = ImGui.GetBackgroundDrawList();
+            var font = ImGui.GetFont();
+            var mapFontSize = ImGui.GetFontSize() * 1.05f;
+            var blasts = this.plannedBlasts;
+            var prevWorld = this.GetLastPlacedOrDetonator();
+            var prevHeight = this.detonatorHeight;
+
+            if (this.detonatorWorld.HasValue)
+            {
+                var detPt = WorldToMap(this.detonatorWorld.Value, this.detonatorHeight);
+                this.DrawBadgePill(drawList, font, mapFontSize * 0.9f, detPt, "DET", new Vector4(1f, 0.85f, 0.2f, 1f));
+            }
+
+            var totalBlasts = blasts.Length;
+            for (var i = 0; i < totalBlasts; i++)
+            {
+                var blast = blasts[i];
+                var isFirst = i == 0;
+                var isLast = i == totalBlasts - 1 && totalBlasts > 1;
+                var color = GetBlastColor(isFirst, isLast);
+                var screen = WorldToMap(blast.WorldPos, blast.Height);
+
+                if (this.Settings.ShowChainLines && prevWorld.HasValue)
+                {
+                    var prevScreen = WorldToMap(prevWorld.Value, prevHeight);
+                    var lineColor = ImGui.GetColorU32(new Vector4(1f, 0.9f, 0.25f, 0.9f));
+                    drawList.AddLine(prevScreen, screen, lineColor, 2.5f);
+                    DrawDirectionalArrow(drawList, prevScreen, screen, lineColor);
+                }
+
+                var label = isFirst ? $"S#{blast.Index}" : isLast ? $"E#{blast.Index}" : $"#{blast.Index}";
+                this.DrawBadgePill(drawList, font, mapFontSize, screen, label, color);
+
+                prevWorld = blast.WorldPos;
+                prevHeight = blast.Height;
+            }
+        }
+
+        private Vector2? GetLastPlacedOrDetonator()
+        {
+            if (this.cachedPlaced.Count == 0)
+            {
+                return this.detonatorWorld;
+            }
+
+            Vector2? last = null;
+            foreach (var pos in this.cachedPlaced.Values)
+            {
+                last = pos;
+            }
+
+            return last ?? this.detonatorWorld;
+        }
+
+        private Vector2 GetCachedTextSize(ImFontPtr font, float fontSize, string text)
+        {
+            var bucket = (int)MathF.Round(fontSize * 10f);
+            var key = (text, bucket);
+            if (!this.textSizeCache.TryGetValue(key, out var size))
+            {
+                size = font.CalcTextSizeA(fontSize, float.MaxValue, 0f, text);
+                if (this.textSizeCache.Count > 256)
+                {
+                    this.textSizeCache.Clear();
+                }
+
+                this.textSizeCache[key] = size;
+            }
+
+            return size;
         }
 
         private static Vector4 GetBlastColor(bool isFirst, bool isLast)
@@ -474,9 +782,9 @@ namespace ExpeditionPlanner
             return new Vector4(0.2f, 0.9f, 1f, 1f); // Bright cyan (middle)
         }
 
-        private static void DrawBadgePill(ImDrawListPtr drawList, ImFontPtr font, float fontSize, Vector2 center, string text, Vector4 borderColor)
+        private void DrawBadgePill(ImDrawListPtr drawList, ImFontPtr font, float fontSize, Vector2 center, string text, Vector4 borderColor)
         {
-            var textSize = font.CalcTextSizeA(fontSize, float.MaxValue, 0f, text);
+            var textSize = this.GetCachedTextSize(font, fontSize, text);
             var padX = 8f;
             var padY = 4f;
             var half = new Vector2((textSize.X * 0.5f) + padX, (textSize.Y * 0.5f) + padY);
@@ -523,7 +831,7 @@ namespace ExpeditionPlanner
 
         private void DrawWorldCircle(
             ImDrawListPtr drawList,
-            GameHelper.RemoteObjects.States.InGameStateObjects.WorldData world,
+            WorldData world,
             Vector2 centerWorld,
             float height,
             float radiusWorld,
@@ -546,11 +854,14 @@ namespace ExpeditionPlanner
                 drawList.AddLine(pts[i], pts[next], strokeColor, 2f);
             }
 
-            var centerScreen = world.WorldToScreen(centerWorld, height);
-            for (var i = 0; i < CircleSegments; i++)
+            if (fillColor != 0u)
             {
-                var next = (i + 1) % CircleSegments;
-                drawList.AddTriangleFilled(centerScreen, pts[i], pts[next], fillColor);
+                var centerScreen = world.WorldToScreen(centerWorld, height);
+                for (var i = 0; i < CircleSegments; i++)
+                {
+                    var next = (i + 1) % CircleSegments;
+                    drawList.AddTriangleFilled(centerScreen, pts[i], pts[next], fillColor);
+                }
             }
         }
 
@@ -564,7 +875,7 @@ namespace ExpeditionPlanner
                 var dangerCount = 0;
                 var chestCount = 0;
                 var runicCount = 0;
-                foreach (var t in this.targets)
+                foreach (var t in this.cachedTargets.Values)
                 {
                     switch (t.Kind)
                     {
@@ -585,12 +896,13 @@ namespace ExpeditionPlanner
                     }
                 }
 
+                var blasts = this.plannedBlasts;
                 var plannedRemnants = 0;
                 var plannedGoodRemnants = 0;
                 var plannedRunic = 0;
                 var plannedChests = 0;
                 var totalEstEx = 0f;
-                foreach (var blast in this.plannedBlasts)
+                foreach (var blast in blasts)
                 {
                     foreach (var hit in blast.HitTargets)
                     {
@@ -617,19 +929,19 @@ namespace ExpeditionPlanner
 
                 ImGui.TextColored(new Vector4(0.35f, 1f, 0.5f, 1f), $"Est. Gain: ~{totalEstEx:0.0} ex");
                 ImGui.Text($"Planned Hits: {plannedRemnants} rem ({plannedGoodRemnants} good), {plannedRunic} runic, {plannedChests} chests");
-                ImGui.Text($"Area Totals — Remnants: {remnantCount}  Chests: {chestCount}  Runic: {runicCount}");
+                ImGui.Text($"Area Cache — Remnants: {remnantCount}  Chests: {chestCount}  Runic: {runicCount}");
                 if (dangerCount > 0)
                 {
                     ImGui.TextColored(new Vector4(1f, 0.3f, 0.3f, 1f), $"Dangerous Remnants: {dangerCount}");
                 }
 
-                ImGui.Text($"Placed: {this.alreadyPlaced.Count}/{this.Settings.MaxExplosives}  Planned: {this.plannedBlasts.Count}");
+                ImGui.Text($"Placed: {this.cachedPlaced.Count}/{this.Settings.MaxExplosives}  Planned: {blasts.Length}");
                 ImGui.Separator();
 
-                var totalBlasts = this.plannedBlasts.Count;
+                var totalBlasts = blasts.Length;
                 for (var i = 0; i < totalBlasts; i++)
                 {
-                    var blast = this.plannedBlasts[i];
+                    var blast = blasts[i];
                     var isFirst = i == 0;
                     var isLast = i == totalBlasts - 1 && totalBlasts > 1;
                     var color = GetBlastColor(isFirst, isLast);

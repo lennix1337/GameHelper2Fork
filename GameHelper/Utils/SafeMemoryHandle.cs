@@ -460,6 +460,34 @@ namespace GameHelper.Utils
             }
         }
 
+        private static class MapQueuePool<TKey, TValue>
+            where TKey : unmanaged
+            where TValue : unmanaged
+        {
+            private const int MaxRetainedCount = 8192;
+
+            [ThreadStatic]
+            private static Queue<StdMapNode<TKey, TValue>>? workerQueue;
+
+            internal static Queue<StdMapNode<TKey, TValue>> Rent(int initialCapacity)
+            {
+                var q = workerQueue ?? new Queue<StdMapNode<TKey, TValue>>(initialCapacity);
+                q.Clear();
+                workerQueue = q;
+                return q;
+            }
+
+            internal static void Release(Queue<StdMapNode<TKey, TValue>> queue)
+            {
+                var tooLarge = queue.Count > MaxRetainedCount;
+                queue.Clear();
+                if (tooLarge)
+                {
+                    workerQueue = null;
+                }
+            }
+        }
+
         /// <summary>
         ///     Reads the StdMap in parallel and execute onValue function on each node that isn't null
         /// </summary>
@@ -481,35 +509,45 @@ namespace GameHelper.Utils
 
             var head = this.ReadMemory<StdMapNode<TKey, TValue>>(nativeContainer.Head);
             var parent = this.ReadMemory<StdMapNode<TKey, TValue>>(head.Parent);
-            var first64Childrens = new Queue<StdMapNode<TKey, TValue>>(64);
+            var first64Childrens = MapQueuePool<TKey, TValue>.Rent(64);
+            try
+            {
+                // processing first 63 nodes will gives us 64 childrens
+                // in the first64Childrens list (assuming there is no node with just 1 child).
+                // TODO: Benchmark 64 childrens
+                var totalChildrenProcessed = processSubTree(first64Childrens, parent, 64);
 
-            // processing first 63 nodes will gives us 64 childrens
-            // in the first64Childrens list (assuming there is no node with just 1 child).
-            // TODO: Benchmark 64 childrens
-            var totalChildrenProcessed = processSubTree(first64Childrens, parent, 64);
-
-            var workerQueueCapacity = Math.Clamp(nativeContainer.Size, 16, 2000);
-            // then Parallel.ForEach loop will process those 32 childrens in parallel
-            Parallel.ForEach(first64Childrens,
-                new ParallelOptions() { MaxDegreeOfParallelism = Core.GHSettings.EntityReaderMaxDegreeOfParallelism },
-                // executed once per task/thread
-                () => { return (new Queue<StdMapNode<TKey, TValue>>(workerQueueCapacity), new int()); },
-                // executed once per iteration
-                (first32Child, _, _, localState) =>
+                var workerQueueCapacity = Math.Clamp(nativeContainer.Size, 16, 2000);
+                // then Parallel.ForEach loop will process those 32 childrens in parallel
+                if (first64Childrens.Count > 0)
                 {
-                    localState.Item2 += processSubTree(localState.Item1, first32Child, maxSizeAllowed / first64Childrens.Count);
-                    return localState;
-                },
-                // executed once per task/thread
-                localFinal =>
-                {
-                    if(enableCounting)
-                    {
-                        Interlocked.Add(ref totalChildrenProcessed, localFinal.Item2);
-                    }
-                });
+                    Parallel.ForEach(first64Childrens,
+                        new ParallelOptions() { MaxDegreeOfParallelism = Core.GHSettings.EntityReaderMaxDegreeOfParallelism },
+                        // executed once per task/thread
+                        () => (MapQueuePool<TKey, TValue>.Rent(workerQueueCapacity), 0),
+                        // executed once per iteration
+                        (first32Child, _, _, localState) =>
+                        {
+                            localState.Item2 += processSubTree(localState.Item1, first32Child, maxSizeAllowed / first64Childrens.Count);
+                            return localState;
+                        },
+                        // executed once per task/thread
+                        localFinal =>
+                        {
+                            MapQueuePool<TKey, TValue>.Release(localFinal.Item1);
+                            if (enableCounting)
+                            {
+                                Interlocked.Add(ref totalChildrenProcessed, localFinal.Item2);
+                            }
+                        });
+                }
 
-            return totalChildrenProcessed;
+                return totalChildrenProcessed;
+            }
+            finally
+            {
+                MapQueuePool<TKey, TValue>.Release(first64Childrens);
+            }
 
             void processNode(Queue<StdMapNode<TKey, TValue>> childrens, StdMapNode<TKey, TValue> current)
             {

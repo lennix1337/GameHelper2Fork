@@ -12,6 +12,10 @@ namespace ExpeditionPlanner
 
         public bool ShowWorldOverlay = true;
 
+        public bool ShowLargeMapOverlay = true;
+
+        public bool ScanSleepingEntities = true;
+
         public bool ShowBlastCircles = true;
 
         public bool ShowChainLines = true;
