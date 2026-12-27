@@ -75,6 +75,9 @@ namespace LootValue
         /// <summary>Show live In-Game Mini-PoB delta card (EHP, resist caps, Spirit, Skill Levels) when hovering gear.</summary>
         public bool ShowMiniPobHover = true;
 
+        /// <summary>Show the Bulk Waystone/Tablet Auto-Roller &amp; Safe Auto-Vendor Trash Dumper window when Stash/Inventory is open.</summary>
+        public bool ShowBulkAutomationPanel = true;
+
         /// <summary>Highlight valuable Expedition Logbooks (boss / faction / juice score) on ground and in stash.</summary>
         public bool HighlightGoodLogbooks = true;
 

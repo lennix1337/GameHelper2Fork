@@ -104,6 +104,9 @@ namespace LootValue
 
         public bool HasNamedOrb(string name) => this.orbSlots.ContainsKey(name);
 
+        public Dictionary<string, (int X, int Y)> GetOrbSlotsSnapshot() =>
+            new(this.orbSlots, StringComparer.OrdinalIgnoreCase);
+
         public void CaptureNamedOrbFromCursor()
         {
             if (string.IsNullOrEmpty(this.ActiveOrbCaptureSlot)) return;
