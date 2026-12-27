@@ -84,6 +84,23 @@ namespace LootValue
             return c;
         }
 
+        public static TradeMetrics ComputeMakerTradeMetrics(double buyEx, double sellEx, double budgetEx)
+        {
+            if (buyEx <= 0 || !double.IsFinite(buyEx) || !double.IsFinite(sellEx))
+            {
+                return new TradeMetrics(1, 0, 0, 250.0, 0);
+            }
+
+            var safeBudget = Math.Max(buyEx, budgetEx);
+            var qty = Math.Max(1, (int)Math.Floor(safeBudget / buyEx));
+            var totalCostEx = qty * buyEx;
+            var estProfitEx = Math.Max(0.0, qty * (sellEx - buyEx));
+            // Approximate PoE2 Alva gold cost for both buy + sell legs (~120 gold per unit per leg, min 250).
+            var estGold = Math.Max(250.0, qty * 120.0 * 2.0);
+            var exPer1kGold = (estProfitEx * 1000.0) / estGold;
+            return new TradeMetrics(qty, totalCostEx, estProfitEx, estGold, exPer1kGold);
+        }
+
         public static TradeMetrics ComputeTradeMetrics(double unitPriceEx, double spreadPct, double budgetEx)
         {
             if (unitPriceEx <= 0 || !double.IsFinite(unitPriceEx))

@@ -1092,7 +1092,7 @@ namespace LootValue
             }
         }
 
-        private double? ComputeLiveBookSpreadPct()
+        private (double BidPrice, double AskPrice, double ProfitPerUnit, double SpreadPct)? ComputeLiveBookMetrics()
         {
             if (this.liveBookSideA.Count == 0 || this.liveBookSideB.Count == 0)
             {
@@ -1108,13 +1108,13 @@ namespace LootValue
                 return null;
             }
 
-            // Compare normalized ratios (either same orientation or inverse pair).
-            var directDiff = Math.Abs(rB - rA) / Math.Min(rA, rB) * 100.0;
-            var invB = 1.0 / rB;
-            var invDiff = Math.Abs(invB - rA) / Math.Min(rA, invB) * 100.0;
-            return directDiff <= invDiff
-                ? ((rB - rA) / rA) * 100.0
-                : ((invB - rA) / rA) * 100.0;
+            var pA = rA < 1.0 ? 1.0 / rA : rA;
+            var pB = rB < 1.0 ? 1.0 / rB : rB;
+            var low = Math.Min(pA, pB);
+            var high = Math.Max(pA, pB);
+            var profit = high - low;
+            var spreadPct = (profit / low) * 100.0;
+            return (low, high, profit, spreadPct);
         }
 
         private void DrawAngeFillToast()
@@ -2220,9 +2220,10 @@ namespace LootValue
                 var liveColor = this.liveAngeSpreadPct >= 2.0
                     ? new Vector4(0.35f, 1f, 0.45f, 1f)
                     : new Vector4(0.35f, 0.9f, 1f, 1f);
-                ImGui.TextColored(
-                    liveColor,
+                ImGui.PushStyleColor(ImGuiCol.Text, liveColor);
+                ImGui.TextUnformatted(
                     $"Ange Ao Vivo | Mercado: {this.liveAngeMarketRatio} | Sua Ordem: {this.liveAngeOrderRatio}{spreadStr} | Gold: {this.liveAngeGoldFee} | Slots: {this.liveAngeOrdersText}");
+                ImGui.PopStyleColor();
             }
 
             if (this.liveCompletedOrderCount > 0)
@@ -2236,15 +2237,16 @@ namespace LootValue
             {
                 if (ImGui.CollapsingHeader("LIVRO DE OFERTAS AO VIVO (L2 — Ange)##AngeL2Book", ImGuiTreeNodeFlags.DefaultOpen))
                 {
-                    var bookSpreadPct = this.ComputeLiveBookSpreadPct();
-                    if (bookSpreadPct.HasValue)
+                    var bookMetrics = this.ComputeLiveBookMetrics();
+                    if (bookMetrics.HasValue)
                     {
-                        var sp = bookSpreadPct.Value;
+                        var (bid, ask, profit, sp) = bookMetrics.Value;
                         var spCol = sp >= 2.0 ? new Vector4(0.25f, 1f, 0.35f, 1f) : new Vector4(1f, 0.45f, 0.35f, 1f);
-                        var badge = sp >= 2.0
-                            ? $"SPREAD REAL +{sp:0.1}% — POSTE AGORA"
-                            : $"SPREAD APERTADO / NEGATIVO ({sp:+0.1;-0.1;0.0}%)";
-                        ImGui.TextColored(spCol, badge);
+                        var actionText = sp >= 2.0 ? "POSTE AGORA" : "SPREAD APERTADO";
+                        var badge = $"SPREAD REAL AO VIVO: {sp:+0.1;-0.1;0.0}% | Compra (Bid): {bid:0.##} -> Venda (Ask): {ask:0.##} | Lucro bruto: +{profit:0.##}/un — {actionText}";
+                        ImGui.PushStyleColor(ImGuiCol.Text, spCol);
+                        ImGui.TextUnformatted(badge);
+                        ImGui.PopStyleColor();
                     }
                     else if (this.liveBestNum > 0 && this.liveBestDen > 0)
                     {
@@ -2386,7 +2388,8 @@ namespace LootValue
             foreach (var o in opps)
             {
                 if (this.arbitrageOwnedOnly && o.OwnedQty <= 0) continue;
-                if (this.arbitrageAffordableOnly && o.UnitPriceEx > budgetEx) continue;
+                var checkCost = isMaker ? o.MakerBidEx : o.UnitPriceEx;
+                if (this.arbitrageAffordableOnly && checkCost > budgetEx) continue;
                 filtered.Add(o);
             }
 
@@ -2397,14 +2400,18 @@ namespace LootValue
             }
 
             var selected = filtered.FirstOrDefault(o => string.Equals(o.ItemName, this.selectedAngeItem, StringComparison.OrdinalIgnoreCase)) ?? filtered[0];
-            var selTm = CurrencyArbitrageEngine.ComputeTradeMetrics(selected.UnitPriceEx, selected.SpreadPct, budgetEx);
+            var selTm = isMaker
+                ? CurrencyArbitrageEngine.ComputeMakerTradeMetrics(selected.MakerBidEx, selected.MakerAskEx, budgetEx)
+                : CurrencyArbitrageEngine.ComputeTradeMetrics(selected.UnitPriceEx, selected.SpreadPct, budgetEx);
 
             // Prominent guided step-by-step Action Card
             ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.08f, 0.16f, 0.12f, 0.9f));
-            if (ImGui.BeginChild("AngeActionCard", new Vector2(0, 96f), ImGuiChildFlags.Borders))
+            if (ImGui.BeginChild("AngeActionCard", new Vector2(0, 0f), ImGuiChildFlags.Borders | ImGuiChildFlags.AutoResizeY))
             {
-                ImGui.TextColored(new Vector4(0.35f, 1f, 0.45f, 1f), $"COMO FAZER AGORA: {selected.ItemName}  ({selTm.Qty}x  |  Lucro est: +{selTm.EstProfitEx:0.#} ex  |  {selTm.ExPer1kGold:0.#} ex/1k Gold)");
-                ImGui.Text($"1. Clique em Copiar e cole (Ctrl+V) em 'I Want' na Ange.");
+                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(0.35f, 1f, 0.45f, 1f));
+                ImGui.TextUnformatted($"COMO FAZER AGORA: {selected.ItemName}  ({selTm.Qty}x  |  Lucro est: +{selTm.EstProfitEx:0.#} ex  |  {selTm.ExPer1kGold:0.#} ex/1k Gold)");
+                ImGui.PopStyleColor();
+                ImGui.TextUnformatted("1. Clique em Copiar e cole (Ctrl+V) em 'I Want' na Ange.");
                 ImGui.SameLine();
                 if (ImGui.SmallButton($"Copiar '{selected.ItemName}'##CardCopy"))
                 {
@@ -2413,12 +2420,12 @@ namespace LootValue
 
                 if (isMaker)
                 {
-                    ImGui.Text($"2. Coloque ordem de COMPRA: {selTm.Qty}x por {selected.MakerBidEx:0.#} ex cada (Total: {selTm.TotalCostEx:0.#} ex)");
-                    ImGui.Text($"3. Quando cair, coloque VENDA: {selTm.Qty}x por {selected.MakerAskEx:0.#} ex cada.");
+                    ImGui.TextUnformatted($"2. Coloque ordem de COMPRA: {selTm.Qty}x por {selected.MakerBidEx:0.#} ex cada (Total: {selTm.TotalCostEx:0.#} ex)");
+                    ImGui.TextUnformatted($"3. Quando cair, coloque VENDA: {selTm.Qty}x por {selected.MakerAskEx:0.#} ex cada.");
                 }
                 else
                 {
-                    ImGui.Text($"2. Rota: {selected.Strategy} (spread {selected.SpreadPct:0.0}%) — Total: {selTm.TotalCostEx:0.#} ex");
+                    ImGui.TextUnformatted($"2. Rota: {selected.Strategy} (spread {selected.SpreadPct:0.0}%) — Total: {selTm.TotalCostEx:0.#} ex");
                 }
 
                 ImGui.SameLine();
@@ -2451,7 +2458,9 @@ namespace LootValue
 
             foreach (var o in filtered)
             {
-                var tm = CurrencyArbitrageEngine.ComputeTradeMetrics(o.UnitPriceEx, o.SpreadPct, budgetEx);
+                var tm = isMaker
+                    ? CurrencyArbitrageEngine.ComputeMakerTradeMetrics(o.MakerBidEx, o.MakerAskEx, budgetEx)
+                    : CurrencyArbitrageEngine.ComputeTradeMetrics(o.UnitPriceEx, o.SpreadPct, budgetEx);
                 var isSelected = string.Equals(o.ItemName, selected.ItemName, StringComparison.OrdinalIgnoreCase);
                 var rowColor = isSelected
                     ? new Vector4(0.3f, 1f, 0.3f, 1f)
