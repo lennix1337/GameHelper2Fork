@@ -137,7 +137,7 @@ namespace WorldDrawing
         /// </summary>
         public bool AutoBurstSync = true;
 
-        public int UltraInstinctDodgeCooldownMs = 850;
+        public int UltraInstinctDodgeCooldownMs = 1200;
         public int UltraInstinctBurstCooldownMs = 1800;
         public int UltraInstinctDodgeVk = 0x20; // Space
         public int UltraInstinctBurstVk = 0x52; // R

@@ -93,7 +93,7 @@ namespace WorldDrawing
             this.flashText = string.Empty;
         }
 
-        public void TryTriggerAutoDodge(Vector2 safeSpotScreen, WorldDrawingSettings settings)
+        public void TryTriggerAutoDodge(Vector2 safeSpotScreen, string reason, WorldDrawingSettings settings)
         {
             if (!settings.EnableUltraInstinct ||
                 !settings.AutoSteerDodge ||
@@ -105,7 +105,7 @@ namespace WorldDrawing
             }
 
             var nowMs = Environment.TickCount64;
-            if (nowMs - this.lastDodgeMs < Math.Max(350, settings.UltraInstinctDodgeCooldownMs))
+            if (nowMs - this.lastDodgeMs < Math.Max(600, settings.UltraInstinctDodgeCooldownMs))
             {
                 return;
             }
@@ -121,7 +121,7 @@ namespace WorldDrawing
             var targetY = winArea.Top + (int)MathF.Round(safeSpotScreen.Y);
             var dodgeVk = settings.UltraInstinctDodgeVk > 0 ? settings.UltraInstinctDodgeVk : 0x20;
 
-            this.flashText = "ULTRA INSTINCT DODGE!";
+            this.flashText = string.IsNullOrWhiteSpace(reason) ? "ULTRA DODGE!" : $"ULTRA DODGE ({reason})!";
             this.flashColor = 0xFF33EEFFu;
             this.flashUntilMs = nowMs + 850;
 
