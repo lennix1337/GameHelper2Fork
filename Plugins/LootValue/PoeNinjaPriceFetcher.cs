@@ -417,6 +417,22 @@ namespace LootValue
             }
         }
 
+        public static (double ChaosPerDivine, double ChaosPerExalted) GetCurrencyRates()
+        {
+            lock (Gate)
+            {
+                return (chaosPerDivine, chaosPerExalted);
+            }
+        }
+
+        public static IReadOnlyDictionary<string, double> GetFlatPricesChaosSnapshot()
+        {
+            lock (Gate)
+            {
+                return new Dictionary<string, double>(flatPricesChaos, StringComparer.OrdinalIgnoreCase);
+            }
+        }
+
         public static (double Value, string Currency) GetDisplayPrice(PoeNinjaPrice price, int displayCurrency)
         {
             if (price == null) return (0, "divine");

@@ -48,6 +48,8 @@ namespace WorldDrawing
         private readonly Dictionary<uint, Vector2> prevEntityWorldPos = new();
         private readonly Dictionary<uint, long> hazardFirstSeenMs = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
+        private readonly HashSet<uint> seenIds = new();
+        private readonly List<uint> staleScratch = new();
         private readonly CombatTacticalHud tacticalHud = new();
         private ActiveCoroutine? onAreaChangeCoroutine;
         private double lastDrawMs;
@@ -142,7 +144,7 @@ namespace WorldDrawing
             var pulse = 0.7f + (0.3f * MathF.Sin(nowMs / 120f));
 
             var draw = ImGui.GetBackgroundDrawList();
-            var seenIds = new HashSet<uint>();
+            this.seenIds.Clear();
             this.activeDangerZones.Clear();
 
             foreach (var entity in area.AwakeEntities.Values)
@@ -160,7 +162,7 @@ namespace WorldDrawing
                     continue;
                 }
 
-                seenIds.Add(entity.Id);
+                this.seenIds.Add(entity.Id);
                 var entityWorld = new Vector2(render.WorldPosition.X, render.WorldPosition.Y);
                 var hasPrev = this.prevEntityWorldPos.TryGetValue(entity.Id, out var prevWorld);
                 var vel = hasPrev ? entityWorld - prevWorld : Vector2.Zero;
@@ -317,15 +319,15 @@ namespace WorldDrawing
                 }
             }
 
-            if (this.prevEntityWorldPos.Count > seenIds.Count + 64)
+            if (this.prevEntityWorldPos.Count > this.seenIds.Count + 64)
             {
-                var stale = new List<uint>();
+                this.staleScratch.Clear();
                 foreach (var id in this.prevEntityWorldPos.Keys)
                 {
-                    if (!seenIds.Contains(id)) stale.Add(id);
+                    if (!this.seenIds.Contains(id)) this.staleScratch.Add(id);
                 }
 
-                foreach (var id in stale)
+                foreach (var id in this.staleScratch)
                 {
                     this.prevEntityWorldPos.Remove(id);
                     this.hazardFirstSeenMs.Remove(id);

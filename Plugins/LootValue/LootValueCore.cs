@@ -67,14 +67,26 @@ namespace LootValue
         private DateTime nextTagScanUtc = DateTime.MinValue;
         private object? handleObj;
         private object? uiParentsObj;
-        private MethodInfo? readUiOffsetMethod;
-        private MethodInfo? readStdVectorMethod;
-        private MethodInfo? readStdWStringStructMethod;
-        private MethodInfo? readStdWStringMethod;
-        private MethodInfo? readIntPtrMethod;
+        private Func<IntPtr, UiElementBaseOffset>? readUiOffset;
+        private Func<StdVector, IntPtr[]>? readStdVector;
+        private Func<IntPtr, StdWString>? readStdWStringStruct;
+        private Func<StdWString, string>? readStdWString;
+        private Func<IntPtr, IntPtr>? readIntPtr;
         private readonly HashSet<string> groundTagNames = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, (string Tag, uint Color)> groundSpecialTags = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(uint EntityId, Render Render, string Label, double ValueEx)> cachedOffScreenDrops = new();
+        private readonly Dictionary<string, long> ownedAlvaStacks = new(StringComparer.OrdinalIgnoreCase);
+        private bool isAlvaExchangeOpen;
+        private bool showAlvaArbitrageWindow;
+        private bool arbitrageOwnedOnly;
+        private CachedRitualOverlayPlan? cachedRitualPlan;
+        private IntPtr craftCoachItemAddr;
+        private bool craftCoachOpen;
+        private bool craftCoachPrevHit;
+        private CraftAdvice? cachedCraftAdvice;
+        private DateTime nextCraftRefreshUtc = DateTime.MinValue;
+        private double lastDrawMs;
+        private double peakDrawMs;
         private SlotScanReport leftSlotReport = new(IntPtr.Zero);
         private SlotScanReport rightSlotReport = new(IntPtr.Zero);
         private SlotScanReport ritualSlotReport = new(IntPtr.Zero);
@@ -181,14 +193,19 @@ namespace LootValue
             this.nextTagScanUtc = DateTime.MinValue;
             this.handleObj = null;
             this.uiParentsObj = null;
-            this.readUiOffsetMethod = null;
-            this.readStdVectorMethod = null;
-            this.readStdWStringStructMethod = null;
-            this.readStdWStringMethod = null;
-            this.readIntPtrMethod = null;
+            this.readUiOffset = null;
+            this.readStdVector = null;
+            this.readStdWStringStruct = null;
+            this.readStdWString = null;
+            this.readIntPtr = null;
             this.groundTagNames.Clear();
             this.groundSpecialTags.Clear();
             this.cachedOffScreenDrops.Clear();
+            this.ownedAlvaStacks.Clear();
+            this.isAlvaExchangeOpen = false;
+            this.cachedRitualPlan = null;
+            this.craftCoachItemAddr = IntPtr.Zero;
+            this.cachedCraftAdvice = null;
             this.cachedLeftSlots.Clear();
             this.cachedRightSlots.Clear();
             this.cachedRitualSlots.Clear();
@@ -243,6 +260,35 @@ namespace LootValue
             ImGui.Checkbox("Ritual EV Calculator (Ex/1k Tribute)", ref this.Settings.ShowRitualEvCalculator);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
+            ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
+            if (this.Settings.HighlightValuableBases)
+            {
+                ImGui.InputText("Valuable bases (CSV)##LvBases", ref this.Settings.CustomValuableBases, 256);
+            }
+
+            ImGui.Checkbox("Live Craft Coach + Roll-Stopper (Alt+C)", ref this.Settings.EnableCraftCoach);
+            if (this.Settings.EnableCraftCoach)
+            {
+                ImGui.InputText("Craft target mods (CSV)##LvCraftTargets", ref this.Settings.CraftTargetPatterns, 256);
+            }
+
+            ImGui.Separator();
+            ImGui.Text("Alva Currency Exchange Arbitrage");
+            ImGui.Checkbox("Auto-open Arbitrage Scanner at Alva", ref this.Settings.ShowAlvaArbitrage);
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Toggle Scanner##LvArbToggle"))
+            {
+                this.showAlvaArbitrageWindow = !this.showAlvaArbitrageWindow;
+            }
+
+            ImGui.SliderFloat("Min Volume (div)##LvArbVol", ref this.Settings.ArbitrageMinVolumeDiv, 1f, 200f, "%.0f");
+            ImGui.SliderFloat("Min Spread (%)##LvArbSpread", ref this.Settings.ArbitrageMinSpreadPct, 1f, 30f, "%.1f%%");
+            ImGui.DragFloat("Budget (ex)##LvArbBudget", ref this.Settings.ArbitrageBudgetEx, 10f, 10f, 50000f, "%.0f");
+            ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
+            if (ImGui.SmallButton("Reset perf peak##LvPerf"))
+            {
+                this.peakDrawMs = 0;
+            }
             ImGui.Separator();
             ImGui.Text(this.PluginText.T("section.runestones", "Runestones"));
             ImGui.Checkbox(this.PluginText.Label("settings.show_runestone_labels", "Show price on each Runeshape line", "LootValueShowRunestoneLabels"), ref this.Settings.ShowRunestoneLabels);
@@ -414,6 +460,7 @@ namespace LootValue
                 return;
             }
 
+            var drawSw = Stopwatch.StartNew();
             var now = DateTime.UtcNow;
             if (this.Settings.ShowOverlay && this.Settings.AnchorToLootTags)
             {
@@ -460,8 +507,24 @@ namespace LootValue
                 this.DrawTradePopup();
             }
 
+            if (this.Settings.EnableCraftCoach && this.craftCoachOpen)
+            {
+                this.DrawCraftCoachPopup();
+            }
+
+            if (this.Settings.ShowAlvaArbitrage && (this.isAlvaExchangeOpen || this.showAlvaArbitrageWindow))
+            {
+                this.DrawAlvaArbitrageWindow();
+            }
+
             this.DrawRuneshapePrices();
             this.runestones.Draw(this.Settings);
+            drawSw.Stop();
+            this.lastDrawMs = drawSw.Elapsed.TotalMilliseconds;
+            if (this.lastDrawMs > this.peakDrawMs)
+            {
+                this.peakDrawMs = this.lastDrawMs;
+            }
         }
 
         /// <summary>Re-reads + reprices every ground item; throttled. The drawn position is updated live each frame.</summary>
@@ -499,6 +562,12 @@ namespace LootValue
                     highlight = true;
                     color = 0xFF00D7FFu;
                     label = tabletTag;
+                }
+                else if (this.Settings.HighlightValuableBases && BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag && baseTag != null)
+                {
+                    highlight = true;
+                    color = baseTag.Value.Color;
+                    label = baseTag.Value.Tag;
                 }
                 else
                 {
@@ -572,7 +641,7 @@ namespace LootValue
 
         private bool EnsureReflection()
         {
-            if (this.handleObj != null) return true;
+            if (this.readUiOffset != null) return true;
             var handleProp = typeof(GameProcess).GetProperty("Handle", BindingFlags.Instance | BindingFlags.NonPublic);
             this.handleObj = handleProp?.GetValue(Core.Process);
             if (this.handleObj == null) return false;
@@ -580,11 +649,17 @@ namespace LootValue
             var methods = this.handleObj.GetType().GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
             var readMem = methods.First(m => m.Name == "ReadMemory" && m.IsGenericMethod && m.GetParameters().Length == 1);
             var readVec = methods.First(m => m.Name == "ReadStdVector" && m.IsGenericMethod);
-            this.readUiOffsetMethod = readMem.MakeGenericMethod(typeof(UiElementBaseOffset));
-            this.readStdVectorMethod = readVec.MakeGenericMethod(typeof(IntPtr));
-            this.readStdWStringStructMethod = readMem.MakeGenericMethod(typeof(StdWString));
-            this.readStdWStringMethod = methods.First(m => m.Name == "ReadStdWString" && m.GetParameters().Length == 1);
-            this.readIntPtrMethod = readMem.MakeGenericMethod(typeof(IntPtr));
+            var readWStr = methods.First(m => m.Name == "ReadStdWString" && m.GetParameters().Length == 1);
+
+            this.readUiOffset = readMem.MakeGenericMethod(typeof(UiElementBaseOffset))
+                .CreateDelegate<Func<IntPtr, UiElementBaseOffset>>(this.handleObj);
+            this.readStdVector = readVec.MakeGenericMethod(typeof(IntPtr))
+                .CreateDelegate<Func<StdVector, IntPtr[]>>(this.handleObj);
+            this.readStdWStringStruct = readMem.MakeGenericMethod(typeof(StdWString))
+                .CreateDelegate<Func<IntPtr, StdWString>>(this.handleObj);
+            this.readStdWString = readWStr.CreateDelegate<Func<StdWString, string>>(this.handleObj);
+            this.readIntPtr = readMem.MakeGenericMethod(typeof(IntPtr))
+                .CreateDelegate<Func<IntPtr, IntPtr>>(this.handleObj);
             return true;
         }
 
@@ -592,9 +667,8 @@ namespace LootValue
         {
             try
             {
-                var ws = this.readStdWStringStructMethod!.Invoke(this.handleObj, new object[] { element + UiElementTextOffset });
-                if (ws == null) return string.Empty;
-                return this.readStdWStringMethod!.Invoke(this.handleObj, new object[] { ws }) as string ?? string.Empty;
+                var ws = this.readStdWStringStruct!(element + UiElementTextOffset);
+                return this.readStdWString!(ws) ?? string.Empty;
             }
             catch
             {
@@ -612,7 +686,7 @@ namespace LootValue
             var root = gameUi.Address;
             var leftPanel = gameUi.LeftPanel.Address;
             var rightPanel = gameUi.RightPanel.Address;
-            if (root == IntPtr.Zero || this.readUiOffsetMethod == null || this.readStdVectorMethod == null) return;
+            if (root == IntPtr.Zero || this.readUiOffset == null || this.readStdVector == null) return;
 
             var queue = new Queue<IntPtr>();
             var visited = new HashSet<IntPtr>();
@@ -624,10 +698,11 @@ namespace LootValue
                 // Stash, inventory, vendor, and other large-panel text cannot be a ground loot label.
                 // Do not traverse those potentially enormous subtrees when a panel is open.
                 if (el != root && (el == leftPanel || el == rightPanel)) continue;
-                if (this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { el }) is not UiElementBaseOffset off) continue;
+                var off = this.readUiOffset(el);
                 if (el != root && !UiElementBaseFuncs.IsVisibleChecker(off.Flags)) continue;
 
-                if (this.readStdVectorMethod.Invoke(this.handleObj, new object[] { off.ChildrensPtr }) is IntPtr[] kids)
+                var kids = this.readStdVector(off.ChildrensPtr);
+                if (kids != null)
                 {
                     foreach (var k in kids) queue.Enqueue(k);
                 }
@@ -713,7 +788,7 @@ namespace LootValue
                 // UI element is self-referential (Self == its own address). If the element was freed since
                 // the scan (e.g. item picked up), this no longer holds — skip it so CreateUiElement (which
                 // would THROW on an invalid address) is never reached. try/catch remains as a backstop.
-                if (this.readUiOffsetMethod!.Invoke(this.handleObj, new object[] { chip.ElementAddress }) is not UiElementBaseOffset off) continue;
+                var off = this.readUiOffset!(chip.ElementAddress);
                 if (off.Self != IntPtr.Zero && off.Self != chip.ElementAddress) continue; // exact inverse of the game's "not a Ui Element" guard
                 if (!UiElementBaseFuncs.IsVisibleChecker(off.Flags)) continue;
 
@@ -778,6 +853,12 @@ namespace LootValue
                     {
                         this.groundSpecialTags[trimmedBaseName] = (tabletTag, 0xFF00D7FFu);
                     }
+                    else if (this.Settings.HighlightValuableBases &&
+                             BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag &&
+                             baseTag != null)
+                    {
+                        this.groundSpecialTags[trimmedBaseName] = (baseTag.Value.Tag, baseTag.Value.Color);
+                    }
                 }
 
                 if (!item.TryGetComponent<Mods>(out var mods) || mods.Rarity != Rarity.Unique ||
@@ -826,13 +907,24 @@ namespace LootValue
         private void ScanCurrencyExchange()
         {
             this.cachedExchangeLabels.Clear();
+            this.ownedAlvaStacks.Clear();
             var root = this.ResolveUiPath(Core.States.InGameStateObject.GameUi.Address, CurrencyExchangeRootPath);
-            if (root == IntPtr.Zero || !this.TryGetVisibleChildren(root, out var rootChildren) || rootChildren.Length <= 1) return;
+            if (root == IntPtr.Zero || !this.TryGetVisibleChildren(root, out var rootChildren) || rootChildren.Length <= 1)
+            {
+                this.isAlvaExchangeOpen = false;
+                return;
+            }
 
             // [114][20][6][1] is the complete item list. Its visibility is the reliable signal that
             // Currency Exchange is open; only categories enabled by the selected tab are visible below it.
             var listAddress = rootChildren[1];
-            if (!this.TryGetVisibleChildren(listAddress, out var categoryAddresses)) return;
+            if (!this.TryGetVisibleChildren(listAddress, out var categoryAddresses))
+            {
+                this.isAlvaExchangeOpen = false;
+                return;
+            }
+
+            this.isAlvaExchangeOpen = true;
             if (!PluginUiElementReflection.TryGetAbsoluteRect(root, out var viewportPosition, out var viewportSize)) return;
             var viewportMax = viewportPosition + viewportSize;
 
@@ -856,6 +948,7 @@ namespace LootValue
                         var name = this.ReadUiElementText(nameAddress).Split('\n')[0].Trim();
                         var amountText = this.ReadUiElementText(iconChildren[0]);
                         if (name.Length < 2 || !TryParseOwnedAmount(amountText, out var amount) || amount <= 0) continue;
+                        this.ownedAlvaStacks[name] = amount;
                         if (!this.TryPriceNamedStack(name, amount, out var text, out var color, out var highlight)) continue;
                         if (!PluginUiElementReflection.TryGetAbsoluteRect(iconAddress, out var iconPosition, out var iconSize)) continue;
 
@@ -881,11 +974,11 @@ namespace LootValue
         private bool TryGetChildren(IntPtr address, bool requireVisible, out IntPtr[] children)
         {
             children = Array.Empty<IntPtr>();
-            if (address == IntPtr.Zero || this.readUiOffsetMethod == null || this.readStdVectorMethod == null ||
-                this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { address }) is not UiElementBaseOffset offset ||
-                (requireVisible && !UiElementBaseFuncs.IsVisibleChecker(offset.Flags))) return false;
+            if (address == IntPtr.Zero || this.readUiOffset == null || this.readStdVector == null) return false;
+            var offset = this.readUiOffset(address);
+            if (requireVisible && !UiElementBaseFuncs.IsVisibleChecker(offset.Flags)) return false;
 
-            children = this.readStdVectorMethod.Invoke(this.handleObj, new object[] { offset.ChildrensPtr }) as IntPtr[] ?? Array.Empty<IntPtr>();
+            children = this.readStdVector(offset.ChildrensPtr) ?? Array.Empty<IntPtr>();
             return true;
         }
 
@@ -996,11 +1089,15 @@ namespace LootValue
                         ritualPosition,
                         ritualSize,
                         out this.ritualSlotReport);
+                    this.cachedRitualPlan = this.Settings.ShowRitualEvCalculator
+                        ? this.ComputeRitualEvPlan(ritualAddress, ritualPosition, ritualSize)
+                        : null;
                 }
                 else
                 {
                     this.cachedRitualSlots.Clear();
                     this.ritualSlotReport = new SlotScanReport(IntPtr.Zero);
+                    this.cachedRitualPlan = null;
                 }
             }
 
@@ -1024,6 +1121,22 @@ namespace LootValue
                 }
             }
 
+            if (this.Settings.EnableCraftCoach &&
+                Utils.IsKeyPressed(VK.MENU) &&
+                Utils.IsKeyPressedAndNotTimeout(VK.KEY_C, 500))
+            {
+                var hoveredAddr = GetHoveredSlotItemAddress(this.cachedLeftSlots, leftScroll);
+                if (hoveredAddr == IntPtr.Zero) hoveredAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
+                if (hoveredAddr == IntPtr.Zero) hoveredAddr = GetHoveredSlotItemAddress(this.cachedRitualSlots, ritualScroll);
+                if (hoveredAddr != IntPtr.Zero)
+                {
+                    this.craftCoachItemAddr = hoveredAddr;
+                    this.craftCoachOpen = true;
+                    this.craftCoachPrevHit = false;
+                    this.nextCraftRefreshUtc = DateTime.MinValue;
+                }
+            }
+
             var hidePrices = this.Settings.HideSlotPricesOnHover &&
                              (IsAnySlotHovered(this.cachedLeftSlots, leftScroll) ||
                               IsAnySlotHovered(this.cachedRightSlots, rightScroll) ||
@@ -1041,10 +1154,9 @@ namespace LootValue
                 this.DrawPanelTotal(this.cachedRightSlots, gameUi.RightPanel.Position, gameUi.RightPanel.Size, "Inv");
             }
 
-            if (ritualAddress != IntPtr.Zero && this.Settings.ShowRitualEvCalculator &&
-                PluginUiElementReflection.TryGetAbsoluteRect(ritualAddress, out var evRitualPos, out var evRitualSize))
+            if (ritualAddress != IntPtr.Zero && this.Settings.ShowRitualEvCalculator && this.cachedRitualPlan != null)
             {
-                this.DrawRitualEvPanel(ritualAddress, evRitualPos, evRitualSize);
+                this.DrawCachedRitualEvPanel(this.cachedRitualPlan);
             }
 
             if (this.Settings.ShowSlotDebugInfo)
@@ -1065,8 +1177,8 @@ namespace LootValue
             // item pointer. This prevents a future UI-tree shift from pricing an unrelated panel.
             foreach (var tile in tiles)
             {
-                var pointerValue = this.readIntPtrMethod?.Invoke(this.handleObj, new object[] { tile + UiElementItemAddressOffset });
-                if (pointerValue is IntPtr itemAddress && itemAddress != IntPtr.Zero &&
+                var itemAddress = this.readIntPtr != null ? this.readIntPtr(tile + UiElementItemAddressOffset) : IntPtr.Zero;
+                if (itemAddress != IntPtr.Zero &&
                     PluginUiElementReflection.TryValidateItemAddress(itemAddress, out _, out _))
                 {
                     return candidate;
@@ -1084,8 +1196,8 @@ namespace LootValue
         {
             report = new SlotScanReport(panelAddress);
             var candidatesByItem = new Dictionary<IntPtr, List<SlotElementCandidate>>();
-            if (panelAddress == IntPtr.Zero || this.readUiOffsetMethod == null ||
-                this.readStdVectorMethod == null || this.readIntPtrMethod == null) return new List<SlotInfo>();
+            if (panelAddress == IntPtr.Zero || this.readUiOffset == null ||
+                this.readStdVector == null || this.readIntPtr == null) return new List<SlotInfo>();
 
             var queue = new Queue<(IntPtr Address, IntPtr Parent, ScrollBinding Scroll)>();
             var visited = new HashSet<IntPtr>();
@@ -1096,10 +1208,11 @@ namespace LootValue
                 var (element, parent, scroll) = queue.Dequeue();
                 if (element == IntPtr.Zero || !visited.Add(element)) continue;
                 report.VisitedElements++;
-                if (this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { element }) is not UiElementBaseOffset offset) continue;
+                var offset = this.readUiOffset(element);
                 if (!UiElementBaseFuncs.IsVisibleChecker(offset.Flags)) continue;
 
-                if (this.readStdVectorMethod.Invoke(this.handleObj, new object[] { offset.ChildrensPtr }) is IntPtr[] children)
+                var children = this.readStdVector(offset.ChildrensPtr);
+                if (children != null)
                 {
                     var hasScrollContainer = this.TryGetScrollContainer(
                         children,
@@ -1125,8 +1238,7 @@ namespace LootValue
                 }
 
                 // Slot discovery/rendering adapted from StashValueByZx0 by zx0CF1.
-                var pointerValue = this.readIntPtrMethod.Invoke(this.handleObj, new object[] { element + UiElementItemAddressOffset });
-                var itemAddress = pointerValue is IntPtr pointer ? pointer : IntPtr.Zero;
+                var itemAddress = this.readIntPtr(element + UiElementItemAddressOffset);
                 if (itemAddress == IntPtr.Zero) continue;
                 report.NonZeroPointers++;
 
@@ -1224,6 +1336,14 @@ namespace LootValue
                     badgeColor = rareEval.BadgeColor;
                     borderColor = rareEval.BorderColor;
                 }
+                else if (this.Settings.HighlightValuableBases &&
+                         BaseItemHighlighter.Classify(item, this.Settings.CustomValuableBases) is var baseTag &&
+                         baseTag != null)
+                {
+                    badgeText = baseTag.Value.Tag;
+                    badgeColor = baseTag.Value.Color;
+                    borderColor = baseTag.Value.Border;
+                }
 
                 if (valueText.Length == 0 && badgeText == null) continue;
 
@@ -1243,14 +1363,14 @@ namespace LootValue
             itemsAddress = IntPtr.Zero;
             scroll = default;
             if (children.Length <= 2 || children[1] == IntPtr.Zero || children[2] == IntPtr.Zero ||
-                this.readUiOffsetMethod == null || this.readStdVectorMethod == null) return false;
+                this.readUiOffset == null || this.readStdVector == null) return false;
 
             var contentAddress = children[1];
             var holderAddress = children[2];
-            if (this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { holderAddress }) is not UiElementBaseOffset holderOffset ||
-                !UiElementBaseFuncs.IsVisibleChecker(holderOffset.Flags) ||
-                this.readStdVectorMethod.Invoke(this.handleObj, new object[] { holderOffset.ChildrensPtr }) is not IntPtr[] holderChildren ||
-                holderChildren.Length == 0 || holderChildren[0] == IntPtr.Zero) return false;
+            var holderOffset = this.readUiOffset(holderAddress);
+            if (!UiElementBaseFuncs.IsVisibleChecker(holderOffset.Flags)) return false;
+            var holderChildren = this.readStdVector(holderOffset.ChildrensPtr);
+            if (holderChildren == null || holderChildren.Length == 0 || holderChildren[0] == IntPtr.Zero) return false;
 
             var thumbAddress = holderChildren[0];
             if (!PluginUiElementReflection.TryGetAbsoluteRect(contentAddress, out var contentPosition, out var contentSize) ||
@@ -1621,18 +1741,204 @@ namespace LootValue
             }
         }
 
-        private void DrawRitualEvPanel(IntPtr ritualGridAddress, Vector2 ritualPos, Vector2 ritualSize)
+        private void DrawCraftCoachPopup()
+        {
+            var now = DateTime.UtcNow;
+            if (this.craftCoachItemAddr != IntPtr.Zero && now >= this.nextCraftRefreshUtc)
+            {
+                this.nextCraftRefreshUtc = now.AddMilliseconds(250);
+                var item = ReadFreshItem(this.craftCoachItemAddr);
+                if (item != null)
+                {
+                    var advice = CraftCoach.Analyze(item, this.Settings.CraftTargetPatterns);
+                    if (advice.TargetHit && !this.craftCoachPrevHit)
+                    {
+                        _ = System.Threading.Tasks.Task.Run(() =>
+                        {
+                            try
+                            {
+                                Console.Beep(1100, 80);
+                                Console.Beep(1550, 130);
+                            }
+                            catch
+                            {
+                                // Ignore audio device errors.
+                            }
+                        });
+                    }
+
+                    this.craftCoachPrevHit = advice.TargetHit;
+                    this.cachedCraftAdvice = advice;
+                }
+            }
+
+            var a = this.cachedCraftAdvice;
+            if (a == null) return;
+
+            var open = this.craftCoachOpen;
+            ImGui.SetNextWindowSize(new Vector2(360f, 0f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowBgAlpha(0.92f);
+            if (ImGui.Begin("Craft Coach (Alt+C)##LootValueCraftCoach", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse))
+            {
+                var headerColor = a.TargetHit
+                    ? new Vector4(0.3f, 1f, 0.3f, 1f)
+                    : new Vector4(1f, 0.85f, 0.35f, 1f);
+                ImGui.TextColored(headerColor, a.ItemTitle);
+                if (a.TargetHit)
+                {
+                    ImGui.TextColored(new Vector4(0.2f, 1f, 0.2f, 1f), $"★ TARGET HIT! ({a.HitModName}) — STOP ROLLING");
+                }
+
+                ImGui.Text($"Mods: {a.ExplicitCount} | Open Affixes: {a.OpenAffixes} | Score: {a.RareScore}");
+                ImGui.TextColored(new Vector4(0.4f, 0.9f, 1f, 1f), $"Next: {a.Recommendation}");
+                if (a.ModLines.Count > 0)
+                {
+                    ImGui.Separator();
+                    foreach (var line in a.ModLines)
+                    {
+                        ImGui.TextDisabled(line);
+                    }
+                }
+            }
+
+            ImGui.End();
+            this.craftCoachOpen = open;
+        }
+
+        private void DrawAlvaArbitrageWindow()
+        {
+            var (scoutDivChaos, scoutExChaos) = PoeNinjaPriceFetcher.GetCurrencyRates();
+            CurrencyArbitrageEngine.RefreshIfNeeded(
+                this.ResolveLeague(),
+                PoeNinjaPriceFetcher.GetFlatPricesChaosSnapshot(),
+                scoutDivChaos,
+                scoutExChaos,
+                this.ownedAlvaStacks,
+                this.Settings.ArbitrageMinVolumeDiv,
+                this.Settings.ArbitrageMinSpreadPct);
+
+            var open = this.showAlvaArbitrageWindow || this.isAlvaExchangeOpen;
+            ImGui.SetNextWindowSize(new Vector2(820f, 390f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowBgAlpha(0.92f);
+            if (!ImGui.Begin("Alva Arbitrage & Flip Scanner##LootValueAlvaArb", ref open))
+            {
+                ImGui.End();
+                this.showAlvaArbitrageWindow = false;
+                return;
+            }
+
+            var snap = CurrencyArbitrageEngine.LatestSnapshot;
+            if (snap != null && snap.NinjaExPerDiv > 0)
+            {
+                var exPerChaos = snap.NinjaChaosPerDiv > 0 ? snap.NinjaExPerDiv / snap.NinjaChaosPerDiv : 0;
+                ImGui.TextColored(
+                    new Vector4(1f, 0.85f, 0.35f, 1f),
+                    $"1 Div = {snap.NinjaExPerDiv:0.#} ex | 1 Div = {snap.NinjaChaosPerDiv:0.#} c | 1 c = {exPerChaos:0.##} ex | {snap.League}");
+            }
+            else
+            {
+                ImGui.TextDisabled("Scanning poe.ninja exchange orderbooks...");
+            }
+
+            ImGui.Checkbox("Owned Only", ref this.arbitrageOwnedOnly);
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(100f);
+            ImGui.DragFloat("Budget (ex)", ref this.Settings.ArbitrageBudgetEx, 25f, 10f, 50000f, "%.0f");
+            ImGui.SameLine();
+            if (ImGui.Button(CurrencyArbitrageEngine.IsScanning ? "Scanning..." : "Refresh Now##LvArbRefresh"))
+            {
+                CurrencyArbitrageEngine.RefreshIfNeeded(
+                    this.ResolveLeague(),
+                    PoeNinjaPriceFetcher.GetFlatPricesChaosSnapshot(),
+                    scoutDivChaos,
+                    scoutExChaos,
+                    this.ownedAlvaStacks,
+                    this.Settings.ArbitrageMinVolumeDiv,
+                    this.Settings.ArbitrageMinSpreadPct,
+                    force: true);
+            }
+
+            ImGui.Separator();
+            if (snap?.Error != null)
+            {
+                ImGui.TextColored(new Vector4(1f, 0.35f, 0.35f, 1f), snap.Error);
+            }
+            else if (snap == null || snap.Opportunities.Count == 0)
+            {
+                ImGui.TextDisabled("No opportunities matching current volume/spread filters.");
+            }
+            else if (ImGui.BeginTable("AlvaArbTable", 7, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp))
+            {
+                ImGui.TableSetupColumn("Item");
+                ImGui.TableSetupColumn("Category");
+                ImGui.TableSetupColumn("Strategy");
+                ImGui.TableSetupColumn("Spread %");
+                ImGui.TableSetupColumn("Est. Profit");
+                ImGui.TableSetupColumn("Vol (div)");
+                ImGui.TableSetupColumn("7d / Owned");
+                ImGui.TableHeadersRow();
+
+                var budgetEx = Math.Max(10.0, this.Settings.ArbitrageBudgetEx);
+                foreach (var o in snap.Opportunities)
+                {
+                    if (this.arbitrageOwnedOnly && o.OwnedQty <= 0) continue;
+
+                    var estProfit = budgetEx * (o.SpreadPct / 100.0);
+                    var rowColor = o.OwnedQty > 0
+                        ? new Vector4(0.35f, 1f, 1f, 1f)
+                        : o.SpreadPct >= 8.0
+                            ? new Vector4(0.35f, 1f, 0.45f, 1f)
+                            : new Vector4(1f, 0.88f, 0.35f, 1f);
+
+                    ImGui.TableNextRow();
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(rowColor, o.ItemName);
+                    ImGui.TableNextColumn();
+                    ImGui.TextDisabled(o.Category);
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted(o.Strategy);
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(rowColor, $"{o.SpreadPct:0.0}%");
+                    ImGui.TableNextColumn();
+                    ImGui.TextColored(new Vector4(0.4f, 1f, 0.5f, 1f), $"+{estProfit:0.#} ex");
+                    ImGui.TableNextColumn();
+                    ImGui.TextUnformatted($"{o.VolumeDiv:0.#}");
+                    ImGui.TableNextColumn();
+                    var ownTxt = o.OwnedQty > 0 ? $" | Own:{o.OwnedQty}" : string.Empty;
+                    ImGui.TextUnformatted($"{o.Trend7dPct:+0.0;-0.0;0}%{ownTxt}");
+                }
+
+                ImGui.EndTable();
+            }
+
+            ImGui.End();
+            if (!open)
+            {
+                this.showAlvaArbitrageWindow = false;
+            }
+        }
+
+        private sealed record CachedRitualOverlayPlan(
+            Vector2 PanelPos,
+            float PanelWidth,
+            string BuyLine,
+            string DeferLine,
+            string Verdict,
+            uint VerdictColor,
+            IReadOnlyList<(Vector2 Pos, Vector2 Size, uint Border, string Tag)> SlotMarks);
+
+        private CachedRitualOverlayPlan? ComputeRitualEvPlan(IntPtr ritualGridAddress, Vector2 ritualPos, Vector2 ritualSize)
         {
             if (this.cachedRitualSlots.Count == 0 || !this.TryGetVisibleChildren(ritualGridAddress, out var tiles))
             {
-                return;
+                return null;
             }
 
             var tributeByItem = new Dictionary<IntPtr, int>();
             foreach (var tile in tiles)
             {
-                var ptrObj = this.readIntPtrMethod?.Invoke(this.handleObj, new object[] { tile + UiElementItemAddressOffset });
-                if (ptrObj is not IntPtr itemPtr || itemPtr == IntPtr.Zero) continue;
+                var itemPtr = this.readIntPtr != null ? this.readIntPtr(tile + UiElementItemAddressOffset) : IntPtr.Zero;
+                if (itemPtr == IntPtr.Zero) continue;
 
                 var tribute = this.TryReadTileTributeCost(tile);
                 if (tribute > 0)
@@ -1674,13 +1980,10 @@ namespace LootValue
 
             if (bestDeferEx <= 0)
             {
-                return;
+                return null;
             }
 
-            var fg = ImGui.GetBackgroundDrawList();
-            var font = ImGui.GetFont();
-            var fontSize = ImGui.GetFontSize();
-
+            var marks = new List<(Vector2 Pos, Vector2 Size, uint Border, string Tag)>();
             string buyLine;
             string deferLine;
             string verdict;
@@ -1700,11 +2003,7 @@ namespace LootValue
                     var isBuy = action == RitualAction.Buy;
                     if (isBuy) buyCount++;
                     else deferCount++;
-                    var border = isBuy ? 0xFF44FF44u : 0xFFFFFF00u;
-                    var tag = isBuy ? "BUY" : "DEFER";
-                    fg.AddRect(target.Position, target.Position + target.Size, border, 2f, ImDrawFlags.None, 3f);
-                    fg.AddRectFilled(target.Position + new Vector2(2f, 2f), target.Position + new Vector2(44f, 18f), 0xD0000000u, 2f);
-                    fg.AddText(font, Math.Max(11f, fontSize * 0.78f), target.Position + new Vector2(5f, 3f), border, tag);
+                    marks.Add((target.Position, target.Size, isBuy ? 0xFF44FF44u : 0xFFFFFF00u, isBuy ? "BUY" : "DEFER"));
                 }
 
                 buyLine = $"Tribute {availableTribute} | Used {plan.TotalCost} | +{plan.TotalValueEx:0.#} ex";
@@ -1716,7 +2015,7 @@ namespace LootValue
             {
                 if (bestEv > 0 && bestBuy.ItemAddress != IntPtr.Zero)
                 {
-                    fg.AddRect(bestBuy.Position, bestBuy.Position + bestBuy.Size, 0xFF44FF44u, 2f, ImDrawFlags.None, 3f);
+                    marks.Add((bestBuy.Position, bestBuy.Size, 0xFF44FF44u, "BEST"));
                 }
 
                 buyLine = bestEv > 0
@@ -1729,11 +2028,27 @@ namespace LootValue
 
             var panelPos = new Vector2(ritualPos.X, Math.Max(4f, ritualPos.Y - 62f));
             var panelWidth = Math.Max(280f, Math.Min(440f, ritualSize.X));
-            fg.AddRectFilled(panelPos, panelPos + new Vector2(panelWidth, 56f), 0xD8000000u, 5f);
-            fg.AddRect(panelPos, panelPos + new Vector2(panelWidth, 56f), verdictColor, 5f, ImDrawFlags.None, 1.5f);
-            fg.AddText(font, fontSize, panelPos + new Vector2(8f, 4f), 0xFFFFFFFFu, buyLine);
-            fg.AddText(font, fontSize, panelPos + new Vector2(8f, 22f), 0xFFEEEEEEu, deferLine);
-            fg.AddText(font, fontSize, panelPos + new Vector2(8f, 38f), verdictColor, $"Verdict: {verdict}");
+            return new CachedRitualOverlayPlan(panelPos, panelWidth, buyLine, deferLine, verdict, verdictColor, marks);
+        }
+
+        private void DrawCachedRitualEvPanel(CachedRitualOverlayPlan plan)
+        {
+            var fg = ImGui.GetBackgroundDrawList();
+            var font = ImGui.GetFont();
+            var fontSize = ImGui.GetFontSize();
+
+            foreach (var m in plan.SlotMarks)
+            {
+                fg.AddRect(m.Pos, m.Pos + m.Size, m.Border, 2f, ImDrawFlags.None, 3f);
+                fg.AddRectFilled(m.Pos + new Vector2(2f, 2f), m.Pos + new Vector2(44f, 18f), 0xD0000000u, 2f);
+                fg.AddText(font, Math.Max(11f, fontSize * 0.78f), m.Pos + new Vector2(5f, 3f), m.Border, m.Tag);
+            }
+
+            fg.AddRectFilled(plan.PanelPos, plan.PanelPos + new Vector2(plan.PanelWidth, 56f), 0xD8000000u, 5f);
+            fg.AddRect(plan.PanelPos, plan.PanelPos + new Vector2(plan.PanelWidth, 56f), plan.VerdictColor, 5f, ImDrawFlags.None, 1.5f);
+            fg.AddText(font, fontSize, plan.PanelPos + new Vector2(8f, 4f), 0xFFFFFFFFu, plan.BuyLine);
+            fg.AddText(font, fontSize, plan.PanelPos + new Vector2(8f, 22f), 0xFFEEEEEEu, plan.DeferLine);
+            fg.AddText(font, fontSize, plan.PanelPos + new Vector2(8f, 38f), plan.VerdictColor, $"Verdict: {plan.Verdict}");
         }
 
         private int TryReadRitualBalance()
@@ -1905,9 +2220,8 @@ namespace LootValue
         private bool TryReadUi(IntPtr address, out UiElementBaseOffset offset)
         {
             offset = default;
-            if (address == IntPtr.Zero || this.readUiOffsetMethod == null) return false;
-            if (this.readUiOffsetMethod.Invoke(this.handleObj, new object[] { address }) is not UiElementBaseOffset read) return false;
-            offset = read;
+            if (address == IntPtr.Zero || this.readUiOffset == null) return false;
+            offset = this.readUiOffset(address);
             return true;
         }
 

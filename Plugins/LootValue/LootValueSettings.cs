@@ -54,6 +54,30 @@ namespace LootValue
         /// <summary>Allow Alt+D on a hovered stash/inventory/Ritual item to price-check directly on the PoE2 Trade API.</summary>
         public bool EnableTradePriceCheck = true;
 
+        /// <summary>Highlight valuable Normal/Magic Chance Orb and crafting bases ignored by market flat pricing.</summary>
+        public bool HighlightValuableBases = true;
+
+        /// <summary>Comma-separated custom crafting base names to highlight alongside built-in lists.</summary>
+        public string CustomValuableBases = "Heavy Belt,Stellar Amulet,Sapphire Ring,Breach Ring,Expert Dualstring Bow,Expert Vaal Axe,Expert Siphoning Wand";
+
+        /// <summary>Enable live Craft Coach popup (Alt+C on hovered item) with roll-stopper sound.</summary>
+        public bool EnableCraftCoach = true;
+
+        /// <summary>Comma-separated target mod patterns for the Craft Coach roll-stopper.</summary>
+        public string CraftTargetPatterns = "MovementVelocity,MaximumLife,SkillGemLevel,LocalPhysicalDamage,BaseSpirit";
+
+        /// <summary>Show the Alva Currency Exchange Arbitrage &amp; Flip Scanner when Currency Exchange is open.</summary>
+        public bool ShowAlvaArbitrage = true;
+
+        /// <summary>Minimum 24h market volume (in Divines) for an item to appear in the Alva Arbitrage scanner.</summary>
+        public float ArbitrageMinVolumeDiv = 10f;
+
+        /// <summary>Minimum spread (%) for an opportunity to appear in the Alva Arbitrage scanner.</summary>
+        public float ArbitrageMinSpreadPct = 3f;
+
+        /// <summary>Simulated bankroll (in Exalted) used to display estimated flip profit in Alva Arbitrage.</summary>
+        public float ArbitrageBudgetEx = 500f;
+
         /// <summary>Draw a price at the right edge of each open Runeshape Combinations row, and on the map.</summary>
         public bool ShowRunestoneLabels = true;
 

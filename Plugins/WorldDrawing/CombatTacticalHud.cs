@@ -108,6 +108,10 @@ namespace WorldDrawing
         };
 
         private readonly CombatDpsTracker dps = new();
+        private readonly Dictionary<string, float> tagWidthCache = new(StringComparer.Ordinal);
+        private readonly List<(Render Render, List<(string Tag, uint Color)> Tags)> cachedRareTags = new();
+        private readonly List<(string Tag, uint Color)> scratchMatched = new();
+        private long nextScanMs;
         private long combatTicksWithWard;
         private long combatTicksTotal;
         private long lastCombatSeenMs;
@@ -133,6 +137,8 @@ namespace WorldDrawing
             this.lastGuardUptimePct = 0;
             this.guardDownWarning = false;
             this.bossLabel = null;
+            this.cachedRareTags.Clear();
+            this.nextScanMs = 0;
         }
 
         internal void UpdateAndDraw(
@@ -143,12 +149,49 @@ namespace WorldDrawing
             bool showRareModTags)
         {
             var nowMs = Environment.TickCount64;
-            var hostilesNearby = 0;
-            var bestBossDist = float.MaxValue;
-            Entity? bestBoss = null;
             var bgDraw = ImGui.GetBackgroundDrawList();
             var font = ImGui.GetFont();
             var fontSize = ImGui.GetFontSize();
+
+            // Throttle full entity scan to 20 Hz (50ms) to cut CPU/GC pressure; redraw cached tags at 60 FPS.
+            if (nowMs >= this.nextScanMs)
+            {
+                this.nextScanMs = nowMs + 50;
+                this.ScanCombatEntities(area, playerGrid, nowMs, showRareModTags);
+            }
+
+            if (showRareModTags && this.cachedRareTags.Count > 0)
+            {
+                foreach (var entry in this.cachedRareTags)
+                {
+                    this.DrawCachedRareTags(bgDraw, font, fontSize, world, entry.Render, entry.Tags);
+                }
+            }
+
+            if (!showHud)
+            {
+                return;
+            }
+
+            var inRecentCombat = (nowMs - this.lastCombatSeenMs) < 5000 || this.dps.CurrentDps > 0 || this.bossLabel != null;
+            if (!inRecentCombat)
+            {
+                return;
+            }
+
+            this.DrawHudWindow();
+        }
+
+        private void ScanCombatEntities(
+            AreaInstance area,
+            Vector2 playerGrid,
+            long nowMs,
+            bool collectRareModTags)
+        {
+            var hostilesNearby = 0;
+            var bestBossDist = float.MaxValue;
+            Entity? bestBoss = null;
+            this.cachedRareTags.Clear();
 
             foreach (var entity in area.AwakeEntities.Values)
             {
@@ -191,9 +234,29 @@ namespace WorldDrawing
                     bestBoss = entity;
                 }
 
-                if (showRareModTags && omp.Rarity >= Rarity.Rare && dist <= 105f)
+                if (collectRareModTags && omp.Rarity >= Rarity.Rare && dist <= 105f && omp.Mods != null && omp.Mods.Count > 0)
                 {
-                    this.DrawRareModTags(bgDraw, font, fontSize, world, render, omp);
+                    this.scratchMatched.Clear();
+                    foreach (var (name, _) in omp.Mods)
+                    {
+                        if (string.IsNullOrEmpty(name)) continue;
+                        foreach (var def in RareModDefs)
+                        {
+                            if (name.Contains(def.Keyword, StringComparison.OrdinalIgnoreCase) &&
+                                !this.scratchMatched.Any(m => m.Tag == def.Tag))
+                            {
+                                this.scratchMatched.Add((def.Tag, def.Color));
+                                if (this.scratchMatched.Count >= 3) break;
+                            }
+                        }
+
+                        if (this.scratchMatched.Count >= 3) break;
+                    }
+
+                    if (this.scratchMatched.Count > 0)
+                    {
+                        this.cachedRareTags.Add((render, new List<(string Tag, uint Color)>(this.scratchMatched)));
+                    }
                 }
             }
 
@@ -270,56 +333,27 @@ namespace WorldDrawing
             {
                 this.bossLabel = null;
             }
-
-            if (!showHud)
-            {
-                return;
-            }
-
-            var inRecentCombat = (nowMs - this.lastCombatSeenMs) < 5000 || this.dps.CurrentDps > 0 || this.bossLabel != null;
-            if (!inRecentCombat)
-            {
-                return;
-            }
-
-            this.DrawHudWindow();
         }
 
-        private void DrawRareModTags(
+        private float GetTagBaseWidth(string tag)
+        {
+            if (!this.tagWidthCache.TryGetValue(tag, out var w))
+            {
+                w = ImGui.CalcTextSize(tag).X;
+                this.tagWidthCache[tag] = w;
+            }
+
+            return w;
+        }
+
+        private void DrawCachedRareTags(
             ImDrawListPtr draw,
             ImFontPtr font,
             float fontSize,
             WorldData world,
             Render render,
-            ObjectMagicProperties omp)
+            List<(string Tag, uint Color)> matched)
         {
-            if (omp.Mods == null || omp.Mods.Count == 0)
-            {
-                return;
-            }
-
-            var matched = new List<(string Tag, uint Color)>();
-            foreach (var (name, _) in omp.Mods)
-            {
-                if (string.IsNullOrEmpty(name)) continue;
-                foreach (var def in RareModDefs)
-                {
-                    if (name.Contains(def.Keyword, StringComparison.OrdinalIgnoreCase) &&
-                        !matched.Any(m => m.Tag == def.Tag))
-                    {
-                        matched.Add((def.Tag, def.Color));
-                        if (matched.Count >= 3) break;
-                    }
-                }
-
-                if (matched.Count >= 3) break;
-            }
-
-            if (matched.Count == 0)
-            {
-                return;
-            }
-
             var pos3 = render.WorldPosition;
             pos3.Z -= 145f;
             var screen = world.WorldToScreen(pos3, render.TerrainHeight);
@@ -333,14 +367,14 @@ namespace WorldDrawing
             var scale = tagFontSize / fontSize;
             foreach (var m in matched)
             {
-                totalW += (ImGui.CalcTextSize(m.Tag).X * scale) + 10f;
+                totalW += (this.GetTagBaseWidth(m.Tag) * scale) + 10f;
             }
 
             var x = screen.X - (totalW * 0.5f);
             var y = screen.Y - tagFontSize - 6f;
             foreach (var m in matched)
             {
-                var w = (ImGui.CalcTextSize(m.Tag).X * scale) + 6f;
+                var w = (this.GetTagBaseWidth(m.Tag) * scale) + 6f;
                 draw.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + tagFontSize + 3f), 0xCC000000u, 3f);
                 draw.AddRect(new Vector2(x, y), new Vector2(x + w, y + tagFontSize + 3f), m.Color, 3f, ImDrawFlags.None, 1f);
                 draw.AddText(font, tagFontSize, new Vector2(x + 3f, y + 1f), m.Color, m.Tag);
