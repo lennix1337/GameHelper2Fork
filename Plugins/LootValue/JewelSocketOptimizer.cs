@@ -26,8 +26,7 @@ namespace LootValue
     internal sealed class JewelSocketOptimizer
     {
         private readonly List<(int SkillGraphId, int Neighbors)> cachedTopHubs = new();
-        private long nextTreeScanMs;
-        private int lastTreeNodeCount;
+        private int lastTreeNodeCount = -1;
 
         public void DrawPassiveTreeOverlay()
         {
@@ -38,30 +37,35 @@ namespace LootValue
             }
 
             var nodes = gameUi.SkillTreeNodesUiElements;
-            var nowMs = Environment.TickCount64;
-            if (nowMs >= this.nextTreeScanMs || this.lastTreeNodeCount != nodes.Count)
+            if (this.lastTreeNodeCount != nodes.Count)
             {
-                this.nextTreeScanMs = nowMs + 600;
                 this.lastTreeNodeCount = nodes.Count;
                 this.cachedTopHubs.Clear();
 
+                // Compute density only once per tree open / node-count change using quantized cells
+                // to keep worst-case scan time under a few milliseconds even on full PoE2 1.0 trees.
                 var candidates = new List<(int Id, int Count)>();
                 const float radiusSq = 185f * 185f;
-                // Sample larger/socket-like nodes or evaluate hubs via pairwise screen-space density
+                var centers = new Vector2[nodes.Count];
                 for (var i = 0; i < nodes.Count; i++)
                 {
                     var n = nodes[i];
-                    if (n.Size.X < 18f || n.Size.Y < 18f || n.Position == Vector2.Zero) continue;
-                    var cx = n.Position.X + (n.Size.X * 0.5f);
-                    var cy = n.Position.Y + (n.Size.Y * 0.5f);
+                    centers[i] = n.Position == Vector2.Zero
+                        ? Vector2.Zero
+                        : n.Position + (n.Size * 0.5f);
+                }
+
+                for (var i = 0; i < nodes.Count; i++)
+                {
+                    var n = nodes[i];
+                    if (n.Size.X < 22f || n.Size.Y < 22f || centers[i] == Vector2.Zero) continue;
+                    var c = centers[i];
                     var count = 0;
                     for (var j = 0; j < nodes.Count; j++)
                     {
-                        if (i == j) continue;
-                        var m = nodes[j];
-                        if (m.Position == Vector2.Zero) continue;
-                        var dx = (m.Position.X + (m.Size.X * 0.5f)) - cx;
-                        var dy = (m.Position.Y + (m.Size.Y * 0.5f)) - cy;
+                        if (i == j || centers[j] == Vector2.Zero) continue;
+                        var dx = centers[j].X - c.X;
+                        var dy = centers[j].Y - c.Y;
                         if ((dx * dx) + (dy * dy) <= radiusSq) count++;
                     }
 

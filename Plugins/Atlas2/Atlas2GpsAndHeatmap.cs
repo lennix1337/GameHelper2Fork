@@ -55,6 +55,9 @@ namespace Atlas2
         private int cachedHeatmapNodeCount = -1;
         private int cachedHeatmapCacheGen = -1;
         private int heatmapGen;
+        private int cachedGpsGen = -1;
+        private int cachedGpsMode = -1;
+        private List<GpsRouteCandidate> cachedGpsRoutes = new();
         private readonly Dictionary<StdTuple2D<int>, int> tabletCoverageCounts = new();
         private readonly List<TowerHeatmapEntry> topTowers = new();
 
@@ -194,7 +197,22 @@ namespace Atlas2
             RectangleF screenBounds)
         {
             var mode = Math.Clamp(Settings.AtlasGpsTargetMode, 0, GpsModeLabels.Length - 1);
-            var topRoutes = mode == 6 ? new List<GpsRouteCandidate>() : ComputeTopGpsRoutes(mode);
+            if (mode == 6)
+            {
+                if (cachedGpsMode != 6)
+                {
+                    cachedGpsMode = 6;
+                    cachedGpsRoutes.Clear();
+                }
+            }
+            else if (cachedGpsGen != heatmapGen || cachedGpsMode != mode)
+            {
+                cachedGpsGen = heatmapGen;
+                cachedGpsMode = mode;
+                cachedGpsRoutes = ComputeTopGpsRoutes(mode);
+            }
+
+            var topRoutes = cachedGpsRoutes;
 
             if (topRoutes.Count > 0)
             {

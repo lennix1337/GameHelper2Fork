@@ -65,37 +65,8 @@ namespace WorldDrawing
             this.bossLastPhase.Clear();
         }
 
-        public void Draw(ImDrawListPtr draw, AreaInstance area, float pulse)
+        public void Draw(ImDrawListPtr draw, Entity? target, string? targetName, int bestHpPct, float pulse)
         {
-            Entity? target = null;
-            string? targetName = null;
-            var bestHpPct = 101;
-
-            foreach (var entity in area.AwakeEntities.Values)
-            {
-                if (!entity.IsValid ||
-                    entity.EntityType != EntityTypes.Monster ||
-                    entity.EntityState == EntityStates.MonsterFriendly ||
-                    entity.EntityState == EntityStates.PinnacleBossHidden ||
-                    !entity.TryGetComponent<Life>(out var life) || !life.IsAlive ||
-                    !entity.TryGetComponent<ObjectMagicProperties>(out var omp) ||
-                    omp.Rarity != Rarity.Unique)
-                {
-                    continue;
-                }
-
-                var matched = MatchBossName(entity.Path);
-                if (matched == null) continue;
-
-                var hp = Math.Clamp(life.Health.CurrentInPercent(), 0, 100);
-                if (target == null || hp < bestHpPct)
-                {
-                    target = entity;
-                    targetName = matched;
-                    bestHpPct = hp;
-                }
-            }
-
             if (target == null || targetName == null)
             {
                 return;
@@ -214,7 +185,7 @@ namespace WorldDrawing
             draw.AddText(new Vector2(min.X + 14f, min.Y + 5f), borderCol, statusText);
         }
 
-        private static string? MatchBossName(string? path)
+        internal static string? MatchBossName(string? path)
         {
             if (string.IsNullOrEmpty(path)) return null;
             foreach (var (key, label) in PinnacleBosses)

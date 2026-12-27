@@ -59,6 +59,7 @@ namespace LootValue
 
         private string coordsPath = string.Empty;
         private CoordMap coords = new();
+        private readonly object queueLock = new();
         private readonly List<AngeQueuedOrder> queue = new();
         private volatile bool running;
         private CancellationTokenSource? cts;
@@ -70,7 +71,18 @@ namespace LootValue
         public int StepDelayMs = 240;
 
         public CoordMap Coords => this.coords;
-        public IReadOnlyList<AngeQueuedOrder> Queue => this.queue;
+        public int QueueCount
+        {
+            get
+            {
+                lock (this.queueLock) return this.queue.Count;
+            }
+        }
+
+        public AngeQueuedOrder[] GetQueueSnapshot()
+        {
+            lock (this.queueLock) return this.queue.ToArray();
+        }
         public bool IsRunning => this.running;
         public string Status => this.status;
 
@@ -130,13 +142,20 @@ namespace LootValue
         public void Enqueue(AngeQueuedOrder order)
         {
             if (order.WantQty <= 0 || order.HaveQty <= 0) return;
-            this.queue.Add(order);
-            this.status = $"Adicionado à fila ({this.queue.Count}): {order.WantQty}x {order.WantItem}";
+            int count;
+            lock (this.queueLock)
+            {
+                this.queue.Add(order);
+                count = this.queue.Count;
+            }
+
+            this.status = $"Adicionado à fila ({count}): {order.WantQty}x {order.WantItem}";
         }
 
         public void ClearQueue()
         {
-            if (!this.running) this.queue.Clear();
+            if (this.running) return;
+            lock (this.queueLock) this.queue.Clear();
         }
 
         public void Stop()
@@ -159,10 +178,16 @@ namespace LootValue
                 return;
             }
 
-            if (this.queue.Count == 0)
+            List<AngeQueuedOrder> snapshot;
+            lock (this.queueLock)
             {
-                this.status = "Fila vazia — adicione ordens com '+ Fila'.";
-                return;
+                if (this.queue.Count == 0)
+                {
+                    this.status = "Fila vazia — adicione ordens com '+ Fila'.";
+                    return;
+                }
+
+                snapshot = new List<AngeQueuedOrder>(this.queue);
             }
 
             if (!isAngeOpen())
@@ -174,7 +199,6 @@ namespace LootValue
             this.running = true;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
-            var snapshot = new List<AngeQueuedOrder>(this.queue);
             var c = this.coords;
             var stepDelay = Math.Clamp(this.StepDelayMs, 140, 800);
             var reserve = Math.Max(0, this.MinGoldReserve);
@@ -252,7 +276,7 @@ namespace LootValue
                         Thread.Sleep(stepDelay + Random.Shared.Next(140, 240));
                     }
 
-                    this.queue.Clear();
+                    lock (this.queueLock) this.queue.Clear();
                     this.status = $"CONCLUÍDO: {placedCount} ordem(ns) postada(s) na Ange!";
                 }
                 catch (Exception ex)

@@ -21,10 +21,10 @@ namespace WorldDrawing
         public void Draw(
             ImDrawListPtr draw,
             AreaInstance area,
-            WorldData world,
             Vector2 playerGrid,
             Vector2 playerScreen,
-            float pulse)
+            float pulse,
+            Entity? squireEntity)
         {
             if (playerScreen == Vector2.Zero) return;
 
@@ -75,30 +75,13 @@ namespace WorldDrawing
             var hasSquire = false;
             var squireHpPct = 0;
             var squireDist = 0f;
-            foreach (var entity in area.AwakeEntities.Values)
+            if (squireEntity != null && squireEntity.TryGetComponent<Life>(out var life) && life.IsAlive)
             {
-                if (!entity.IsValid || entity.Id == area.Player.Id || entity.EntityState != EntityStates.MonsterFriendly)
+                hasSquire = true;
+                squireHpPct = Math.Clamp(life.Health.CurrentInPercent(), 0, 100);
+                if (squireEntity.TryGetComponent<Render>(out var r))
                 {
-                    continue;
-                }
-
-                var path = entity.Path ?? string.Empty;
-                if (!path.Contains("Squire", StringComparison.OrdinalIgnoreCase) &&
-                    !path.Contains("Companion", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (entity.TryGetComponent<Life>(out var life) && life.IsAlive)
-                {
-                    hasSquire = true;
-                    squireHpPct = Math.Clamp(life.Health.CurrentInPercent(), 0, 100);
-                    if (entity.TryGetComponent<Render>(out var r))
-                    {
-                        squireDist = Vector2.Distance(playerGrid, new Vector2(r.GridPosition.X, r.GridPosition.Y));
-                    }
-
-                    break;
+                    squireDist = Vector2.Distance(playerGrid, new Vector2(r.GridPosition.X, r.GridPosition.Y));
                 }
             }
 

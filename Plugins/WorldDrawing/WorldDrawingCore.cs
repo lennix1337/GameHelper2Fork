@@ -145,6 +145,10 @@ namespace WorldDrawing
 
             var draw = ImGui.GetBackgroundDrawList();
             var playerScreen = world.WorldToScreen(playerRender.WorldPosition, playerHeight);
+            Entity? squireEntity = null;
+            Entity? pinnacleTarget = null;
+            string? pinnacleName = null;
+            var pinnacleHpPct = 101;
             this.seenIds.Clear();
             this.activeDangerZones.Clear();
             this.activePostDeathHazards.Clear();
@@ -201,6 +205,37 @@ namespace WorldDrawing
 
                 var path = entity.Path ?? string.Empty;
                 var entityScreen = world.WorldToScreen(render.WorldPosition, render.TerrainHeight);
+
+                if (this.Settings.ShowClassTacticalHud &&
+                    squireEntity == null &&
+                    entity.EntityState == EntityStates.MonsterFriendly &&
+                    (path.Contains("Squire", StringComparison.OrdinalIgnoreCase) ||
+                     path.Contains("Companion", StringComparison.OrdinalIgnoreCase)) &&
+                    entity.TryGetComponent<Life>(out var sqLife) && sqLife.IsAlive)
+                {
+                    squireEntity = entity;
+                }
+
+                if (this.Settings.ShowPinnacleBossCoach &&
+                    entity.EntityType == EntityTypes.Monster &&
+                    entity.EntityState != EntityStates.MonsterFriendly &&
+                    entity.EntityState != EntityStates.PinnacleBossHidden &&
+                    entity.TryGetComponent<Life>(out var pbLife) && pbLife.IsAlive &&
+                    entity.TryGetComponent<ObjectMagicProperties>(out var pbOmp) &&
+                    pbOmp.Rarity == Rarity.Unique)
+                {
+                    var matchedBoss = PinnacleBossCoach.MatchBossName(path);
+                    if (matchedBoss != null)
+                    {
+                        var hp = Math.Clamp(pbLife.Health.CurrentInPercent(), 0, 100);
+                        if (pinnacleTarget == null || hp < pinnacleHpPct)
+                        {
+                            pinnacleTarget = entity;
+                            pinnacleName = matchedBoss;
+                            pinnacleHpPct = hp;
+                        }
+                    }
+                }
 
                 if (this.Settings.ShowPostDeathLootShield && entity.TryGetComponent<WorldItem>(out _))
                 {
@@ -670,12 +705,12 @@ namespace WorldDrawing
 
             if (this.Settings.ShowClassTacticalHud)
             {
-                this.classOverlay.Draw(draw, area, world, playerGrid, playerScreen, pulse);
+                this.classOverlay.Draw(draw, area, playerGrid, playerScreen, pulse, squireEntity);
             }
 
             if (this.Settings.ShowPinnacleBossCoach)
             {
-                this.pinnacleCoach.Draw(draw, area, pulse);
+                this.pinnacleCoach.Draw(draw, pinnacleTarget, pinnacleName, pinnacleHpPct, pulse);
             }
 
             sw.Stop();

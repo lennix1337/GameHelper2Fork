@@ -117,7 +117,12 @@ namespace LootValue
         private IntPtr lastHoveredJewelAddr;
         private JewelHoverAdvice? hoveredJewelAdvice;
         private DateTime nextMerchantScanUtc = DateTime.MinValue;
+        private int lastMerchantSlotCount = -1;
         private MerchantRadarReport? cachedMerchantReport;
+        private List<TriangularLoopOpportunity> cachedTriLoops = new();
+        private DateTime cachedTriSnapUtc = DateTime.MinValue;
+        private int cachedTriL2Count = -1;
+        private double cachedTriBudget = -1;
         private readonly AutoCraftEngine autoCraft = new();
         private readonly AngeAutoTrader angeAuto = new();
         private string liveAngeMarketRatio = string.Empty;
@@ -2210,17 +2215,29 @@ namespace LootValue
                 if (this.Settings.ShowMerchantTabRadar)
                 {
                     var mNow = DateTime.UtcNow;
-                    if (mNow >= this.nextMerchantScanUtc)
+                    if (mNow >= this.nextMerchantScanUtc || this.lastMerchantSlotCount != this.cachedLeftSlots.Count)
                     {
-                        this.nextMerchantScanUtc = mNow.AddMilliseconds(750);
+                        this.nextMerchantScanUtc = mNow.AddMilliseconds(1500);
+                        this.lastMerchantSlotCount = this.cachedLeftSlots.Count;
                         var texts = new List<string>();
                         this.CollectUltimatumModTexts(leftAddress, 0, texts);
+
+                        // Resolve base names only for the Top 12 highest-value slots to avoid Quad Tab stalls.
+                        var topIndices = this.cachedLeftSlots
+                            .Select((sl, idx) => (sl, idx))
+                            .Where(x => x.sl.ValueEx > 0)
+                            .OrderByDescending(x => x.sl.ValueEx)
+                            .Take(12)
+                            .Select(x => x.idx)
+                            .ToHashSet();
+
                         var valued = new List<(string Label, double ValueEx)>(this.cachedLeftSlots.Count);
-                        foreach (var sl in this.cachedLeftSlots)
+                        for (var sIdx = 0; sIdx < this.cachedLeftSlots.Count; sIdx++)
                         {
+                            var sl = this.cachedLeftSlots[sIdx];
                             if (sl.ValueEx <= 0) continue;
                             var label = !string.IsNullOrEmpty(sl.ValueText) ? sl.ValueText : "Item";
-                            if (sl.ItemAddress != IntPtr.Zero)
+                            if (topIndices.Contains(sIdx) && sl.ItemAddress != IntPtr.Zero)
                             {
                                 var it = ReadFreshItem(sl.ItemAddress);
                                 if (it != null && it.TryGetComponent<Base>(out var b) && !string.IsNullOrWhiteSpace(b.BaseItemName))
@@ -3185,14 +3202,24 @@ namespace LootValue
                     ImGui.EndTabItem();
                 }
 
-                var triLoops = CurrencyArbitrageEngine.ComputeTriangularLoops(snap, realOpps, budgetEx, exPerDiv);
-                if (ImGui.BeginTabItem($"Triangular L2 ({triLoops.Count})##TabTriL2"))
+                var snapUtc = snap?.UpdatedUtc ?? DateTime.MinValue;
+                if (this.cachedTriSnapUtc != snapUtc ||
+                    this.cachedTriL2Count != this.angeL2Cache.Count ||
+                    Math.Abs(this.cachedTriBudget - budgetEx) > 0.5)
                 {
-                    this.DrawAngeTriangularTab(triLoops);
+                    this.cachedTriSnapUtc = snapUtc;
+                    this.cachedTriL2Count = this.angeL2Cache.Count;
+                    this.cachedTriBudget = budgetEx;
+                    this.cachedTriLoops = CurrencyArbitrageEngine.ComputeTriangularLoops(snap, realOpps, budgetEx, exPerDiv);
+                }
+
+                if (ImGui.BeginTabItem($"Triangular L2 ({this.cachedTriLoops.Count})##TabTriL2"))
+                {
+                    this.DrawAngeTriangularTab(this.cachedTriLoops);
                     ImGui.EndTabItem();
                 }
 
-                if (ImGui.BeginTabItem($"Auto-Trader ({this.angeAuto.Queue.Count})##TabAuto"))
+                if (ImGui.BeginTabItem($"Auto-Trader ({this.angeAuto.QueueCount})##TabAuto"))
                 {
                     this.DrawAngeAutoTraderTab();
                     ImGui.EndTabItem();
@@ -3614,12 +3641,13 @@ namespace LootValue
             }
 
             ImGui.TextDisabled($"Status: {this.angeAuto.Status}");
-            if (this.angeAuto.Queue.Count > 0)
+            var queueSnapshot = this.angeAuto.GetQueueSnapshot();
+            if (queueSnapshot.Length > 0)
             {
                 ImGui.Separator();
-                for (var i = 0; i < this.angeAuto.Queue.Count; i++)
+                for (var i = 0; i < queueSnapshot.Length; i++)
                 {
-                    var q = this.angeAuto.Queue[i];
+                    var q = queueSnapshot[i];
                     ImGui.TextUnformatted($"{i + 1}. [{q.StrategyTag}] {q.WantQty}x {q.WantItem} <- {q.HaveQty} {q.HaveItem} (est +{q.EstProfitEx:0.#} ex)");
                 }
             }

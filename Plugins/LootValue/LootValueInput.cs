@@ -6,9 +6,9 @@ namespace LootValue
 {
     using System;
     using System.Runtime.InteropServices;
+    using System.Text;
     using System.Threading;
     using GameHelper;
-    using ImGuiNET;
 
     /// <summary>
     ///     Safe Win32 input helper for LootValue automation (Auto-Craft Roller + Ange Auto-Trader).
@@ -35,6 +35,8 @@ namespace LootValue
         private const uint MouseeventfRightdown = 0x0008;
         private const uint MouseeventfRightup = 0x0010;
         private const uint MapvkVkToVsc = 0;
+        private const uint CfUnicodeText = 13;
+        private const uint GmemMoveable = 0x0002;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct KEYBDINPUT
@@ -92,6 +94,30 @@ namespace LootValue
 
         [DllImport("user32.dll")]
         private static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        private static extern bool OpenClipboard(nint hWndNewOwner);
+
+        [DllImport("user32.dll")]
+        private static extern bool CloseClipboard();
+
+        [DllImport("user32.dll")]
+        private static extern bool EmptyClipboard();
+
+        [DllImport("user32.dll")]
+        private static extern nint SetClipboardData(uint uFormat, nint hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern nint GlobalAlloc(uint uFlags, nuint dwBytes);
+
+        [DllImport("kernel32.dll")]
+        private static extern nint GlobalLock(nint hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GlobalUnlock(nint hMem);
+
+        [DllImport("kernel32.dll")]
+        private static extern nint GlobalFree(nint hMem);
 
         internal static bool CanSendInput() =>
             !Core.GHSettings.ReadOnlyMode && Core.Process.Foreground;
@@ -167,11 +193,7 @@ namespace LootValue
         internal static bool SelectAllAndPaste(string text, bool pressEnter = true)
         {
             if (!CanSendInput() || string.IsNullOrEmpty(text)) return false;
-            try
-            {
-                ImGui.SetClipboardText(text);
-            }
-            catch
+            if (!SetClipboardTextWin32(text))
             {
                 return false;
             }
@@ -224,6 +246,65 @@ namespace LootValue
             }
 
             return true;
+        }
+
+        private static bool SetClipboardTextWin32(string text)
+        {
+            var opened = false;
+            for (var attempt = 0; attempt < 5; attempt++)
+            {
+                if (OpenClipboard(nint.Zero))
+                {
+                    opened = true;
+                    break;
+                }
+
+                Thread.Sleep(10);
+            }
+
+            if (!opened) return false;
+
+            nint hGlobal = nint.Zero;
+            try
+            {
+                if (!EmptyClipboard()) return false;
+                var bytes = Encoding.Unicode.GetBytes(text + "\0");
+                hGlobal = GlobalAlloc(GmemMoveable, (nuint)bytes.Length);
+                if (hGlobal == nint.Zero) return false;
+
+                var ptr = GlobalLock(hGlobal);
+                if (ptr == nint.Zero)
+                {
+                    GlobalFree(hGlobal);
+                    hGlobal = nint.Zero;
+                    return false;
+                }
+
+                try
+                {
+                    Marshal.Copy(bytes, 0, ptr, bytes.Length);
+                }
+                finally
+                {
+                    GlobalUnlock(hGlobal);
+                }
+
+                if (SetClipboardData(CfUnicodeText, hGlobal) == nint.Zero)
+                {
+                    GlobalFree(hGlobal);
+                    hGlobal = nint.Zero;
+                    return false;
+                }
+
+                // Ownership transferred to the OS clipboard on success.
+                hGlobal = nint.Zero;
+                return true;
+            }
+            finally
+            {
+                if (hGlobal != nint.Zero) GlobalFree(hGlobal);
+                CloseClipboard();
+            }
         }
 
         private static bool SendMouse(uint flags)
