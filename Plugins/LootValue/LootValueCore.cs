@@ -126,6 +126,8 @@ namespace LootValue
         private int cachedTriL2Count = -1;
         private double cachedTriBudget = -1;
         private readonly AutoCraftEngine autoCraft = new();
+        private readonly MetaCraftGuide metaCraftGuide = new();
+        private Item? cachedCraftItem;
         private readonly AngeAutoTrader angeAuto = new();
         private readonly BulkMapRoller bulkRoller = new();
         private readonly AutoVendorTrash autoVendor = new();
@@ -2204,6 +2206,10 @@ namespace LootValue
                         this.autoCraft.LockItem(hoveredAddr, lockPanelAddr, cx, cy, mouse.X, mouse.Y);
                     }
                 }
+                else
+                {
+                    this.craftCoachOpen = !this.craftCoachOpen;
+                }
             }
 
             var hidePrices = this.Settings.HideSlotPricesOnHover &&
@@ -2573,6 +2579,11 @@ namespace LootValue
             if (ImGui.SmallButton("Salvar Snapshot Build##BsSave"))
             {
                 this.buildSnapshot.CaptureAndSave();
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Meta Craft Guide (Alt+C)##LvOpenMetaCraft"))
+            {
+                this.craftCoachOpen = true;
             }
 
             if (this.buildSnapshot.HasBaseline)
@@ -3238,6 +3249,8 @@ namespace LootValue
 
         private void DrawCraftCoachPopup()
         {
+            if (!this.craftCoachOpen) return;
+
             var now = DateTime.UtcNow;
             if (this.craftCoachItemAddr != IntPtr.Zero && now >= this.nextCraftRefreshUtc)
             {
@@ -3245,6 +3258,7 @@ namespace LootValue
                 var item = ReadFreshItem(this.craftCoachItemAddr);
                 if (item != null)
                 {
+                    this.cachedCraftItem = item;
                     var advice = CraftCoach.Analyze(item, this.Settings.CraftTargetPatterns);
                     if (advice.TargetHit && !this.craftCoachPrevHit)
                     {
@@ -3270,48 +3284,72 @@ namespace LootValue
                 }
             }
 
-            var a = this.cachedCraftAdvice;
-            if (a == null) return;
-
-            var open = this.craftCoachOpen;
-            ImGui.SetNextWindowSize(new Vector2(360f, 0f), ImGuiCond.FirstUseEver);
-            ImGui.SetNextWindowBgAlpha(0.92f);
-            if (ImGui.Begin("Craft Coach (Alt+C)##LootValueCraftCoach", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing))
+            void ApplyTargetPatterns(string csv)
             {
-                var headerColor = a.TargetHit
-                    ? new Vector4(0.3f, 1f, 0.3f, 1f)
-                    : new Vector4(1f, 0.85f, 0.35f, 1f);
-                ImGui.TextColored(headerColor, a.ItemTitle);
-                if (a.TargetHit)
-                {
-                    ImGui.TextColored(new Vector4(0.2f, 1f, 0.2f, 1f), $"★ TARGET HIT! ({a.HitModName}) — STOP ROLLING");
-                }
+                this.Settings.CraftTargetPatterns = csv;
+                this.craftCoachPrevHit = false;
+                this.nextCraftRefreshUtc = DateTime.MinValue;
+            }
 
-                ImGui.Text($"Mods: {a.ExplicitCount} | Open Affixes: {a.OpenAffixes} | Score: {a.RareScore}");
-                ImGui.TextColored(new Vector4(0.4f, 0.9f, 1f, 1f), $"Next: {a.Recommendation}");
-                if (a.ModLines.Count > 0)
+            var a = this.cachedCraftAdvice;
+            var open = this.craftCoachOpen;
+            ImGui.SetNextWindowSize(new Vector2(680f, 540f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowBgAlpha(0.94f);
+            if (ImGui.Begin("Craft Coach & Meta Guide (Alt+C)##LootValueCraftCoach", ref open, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing))
+            {
+                if (ImGui.BeginTabBar("CraftCoachTabs"))
                 {
-                    ImGui.Separator();
-                    foreach (var line in a.ModLines)
+                    if (ImGui.BeginTabItem("Item + Auto-Roll"))
                     {
-                        ImGui.TextDisabled(line);
-                    }
-                }
+                        if (a == null)
+                        {
+                            ImGui.TextColored(new Vector4(1f, 0.85f, 0.35f, 1f), "Nenhum item travado ainda.");
+                            ImGui.TextDisabled("Passe o mouse em um item no inventario/stash e aperte Alt+C.");
+                            ImGui.TextDisabled("Ou abra a aba 'Meta Blueprints (poe.ninja)' / 'Orbs & Omens (PoE2DB)'.");
+                        }
+                        else
+                        {
+                            var headerColor = a.TargetHit
+                                ? new Vector4(0.3f, 1f, 0.3f, 1f)
+                                : new Vector4(1f, 0.85f, 0.35f, 1f);
+                            ImGui.TextColored(headerColor, a.ItemTitle);
+                            if (a.TargetHit)
+                            {
+                                ImGui.TextColored(new Vector4(0.2f, 1f, 0.2f, 1f), $"TARGET HIT! ({a.HitModName}) — STOP ROLLING");
+                            }
 
-                if (this.Settings.ShowReforgingBenchGuard && this.cachedCraftReforgeAdvice != null)
-                {
-                    var rAdvice = this.cachedCraftReforgeAdvice;
-                    ImGui.Separator();
-                    var rCol = rAdvice.BlockedWarning
-                        ? new Vector4(1f, 0.35f, 0.35f, 1f)
-                        : new Vector4(0.35f, 1f, 0.45f, 1f);
-                    ImGui.TextColored(rCol, $"Reforge 1-Shot: {rAdvice.Verdict}");
-                    ImGui.TextDisabled($"Forgemark: {rAdvice.RecommendedForgemark}");
-                    ImGui.TextDisabled($"Bloodvial: {rAdvice.RecommendedBloodvial} ({rAdvice.BloodforgedHighlight})");
-                }
+                            var flagsText = $"ilvl {a.ItemLevel} | Mods: {a.ExplicitCount} | Livres: {a.OpenAffixes} | Score: {a.RareScore}";
+                            if (a.IsFractured) flagsText += " | FRACTURED";
+                            if (a.IsCorrupted) flagsText += " | CORRUPTED";
+                            ImGui.Text(flagsText);
+                            ImGui.TextColored(new Vector4(0.4f, 0.9f, 1f, 1f), $"Next: {a.Recommendation}");
 
-                ImGui.Separator();
-                ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), "AUTO-CRAFT 60Hz (Memória Real)");
+                            this.metaCraftGuide.DrawMatchedBlueprintSummary(this.cachedCraftItem, ApplyTargetPatterns);
+
+                            if (a.ModLines.Count > 0)
+                            {
+                                ImGui.Separator();
+                                foreach (var line in a.ModLines)
+                                {
+                                    ImGui.TextDisabled(line);
+                                }
+                            }
+
+                            if (this.Settings.ShowReforgingBenchGuard && this.cachedCraftReforgeAdvice != null)
+                            {
+                                var rAdvice = this.cachedCraftReforgeAdvice;
+                                ImGui.Separator();
+                                var rCol = rAdvice.BlockedWarning
+                                    ? new Vector4(1f, 0.35f, 0.35f, 1f)
+                                    : new Vector4(0.35f, 1f, 0.45f, 1f);
+                                ImGui.TextColored(rCol, $"Reforge 1-Shot: {rAdvice.Verdict}");
+                                ImGui.TextDisabled($"Forgemark: {rAdvice.RecommendedForgemark}");
+                                ImGui.TextDisabled($"Bloodvial: {rAdvice.RecommendedBloodvial} ({rAdvice.BloodforgedHighlight})");
+                            }
+                        }
+
+                        ImGui.Separator();
+                        ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), "AUTO-CRAFT 60Hz (Memoria Real)");
                 if (this.autoCraft.HasOrbPos)
                 {
                     ImGui.TextColored(new Vector4(0.35f, 1f, 0.45f, 1f), $"Orb: ({this.autoCraft.OrbX}, {this.autoCraft.OrbY})");
@@ -3399,6 +3437,23 @@ namespace LootValue
                 }
 
                 ImGui.TextDisabled($"Status: {this.autoCraft.Status}");
+                        ImGui.EndTabItem();
+                    }
+
+                    if (ImGui.BeginTabItem("Meta Blueprints (poe.ninja)"))
+                    {
+                        this.metaCraftGuide.DrawBlueprintsTab(ApplyTargetPatterns);
+                        ImGui.EndTabItem();
+                    }
+
+                    if (ImGui.BeginTabItem("Orbs & Omens (PoE2DB)"))
+                    {
+                        this.metaCraftGuide.DrawOrbEncyclopediaTab();
+                        ImGui.EndTabItem();
+                    }
+
+                    ImGui.EndTabBar();
+                }
             }
 
             ImGui.End();
