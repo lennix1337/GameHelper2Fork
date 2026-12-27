@@ -35,10 +35,14 @@ namespace WorldDrawing
         private readonly Dictionary<uint, (Vector2 Pos, Vector2 Vel, long Ms)> projectileTracks = new();
         private readonly Dictionary<uint, (Animation Anim, long StartMs)> activeCastStartMs = new();
         private readonly Dictionary<uint, long> hazardFirstSeenMs = new();
+        private readonly Dictionary<uint, (Vector2 GridPos, long DiedMs, string Label)> recentDeadBosses = new();
+        private readonly List<(Vector2 GridPos, Vector3 WorldPos, float TerrainHeight)> recentLootPositions = new();
+        private readonly List<(Vector2 GridPos, float Radius, float TimeLeft)> activePostDeathHazards = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
         private readonly HashSet<uint> seenIds = new();
         private readonly List<uint> staleScratch = new();
         private readonly CombatTacticalHud tacticalHud = new();
+        private ConquerorsSiegeOverlay? conquerorsOverlay;
         private bool mapPreloadScanned;
         private string mapPreloadBanner = string.Empty;
         private long mapPreloadBannerUntilMs;
@@ -66,6 +70,14 @@ namespace WorldDrawing
             ImGui.Checkbox("Show overhead Rare mod tags", ref this.Settings.ShowRareModTags);
             ImGui.Checkbox("Show Combo WeakAura pill under character", ref this.Settings.ShowComboWeakAura);
             ImGui.Checkbox("Show exact GroundEffect hitboxes (zword radius)", ref this.Settings.ShowGroundEffectHitboxes);
+            ImGui.Checkbox("Show Post-Death Loot Shield countdown rings", ref this.Settings.ShowPostDeathLootShield);
+            ImGui.Separator();
+            ImGui.Checkbox("Conquerors 1.0 War-Table HUD (Army Power + Commanders)", ref this.Settings.EnableConquerorsGuard);
+            if (this.Settings.EnableConquerorsGuard)
+            {
+                ImGui.SliderInt("Safe Army Power Cap (5-battle avg)", ref this.Settings.ConquerorsSafePowerCap, 2000, 15000);
+                ImGui.Checkbox("Tag priority Ranged units during Sieges", ref this.Settings.ShowSiegeRangedPriority);
+            }
             ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
             if (ImGui.SmallButton("Reset perf peak##WdPerf"))
             {
@@ -86,8 +98,20 @@ namespace WorldDrawing
 
             var inGame = Core.States.InGameStateObject;
             var world = inGame.CurrentWorldInstance;
-            if (world == null || world.Address == IntPtr.Zero ||
-                world.AreaDetails.IsHideout || world.AreaDetails.IsTown ||
+            if (world == null || world.Address == IntPtr.Zero)
+            {
+                Core.IsInHeavyCombat = false;
+                return;
+            }
+
+            if (this.Settings.EnableConquerorsGuard && this.conquerorsOverlay != null)
+            {
+                this.conquerorsOverlay.UpdateContext(inGame.CurrentAreaInstance, world);
+                this.conquerorsOverlay.DrawToastIfActive();
+                this.conquerorsOverlay.DrawWarTableHud(world, this.Settings);
+            }
+
+            if (world.AreaDetails.IsHideout || world.AreaDetails.IsTown ||
                 inGame.GameUi.SkillTreeNodesUiElements.Count > 0)
             {
                 Core.IsInHeavyCombat = false;
@@ -116,8 +140,11 @@ namespace WorldDrawing
             var pulse = 0.7f + (0.3f * MathF.Sin(nowMs / 120f));
 
             var draw = ImGui.GetBackgroundDrawList();
+            var playerScreen = world.WorldToScreen(playerRender.WorldPosition, playerHeight);
             this.seenIds.Clear();
             this.activeDangerZones.Clear();
+            this.activePostDeathHazards.Clear();
+            this.recentLootPositions.Clear();
 
             if (this.Settings.ShowMapPreloadBanner)
             {
@@ -171,6 +198,30 @@ namespace WorldDrawing
                 var path = entity.Path ?? string.Empty;
                 var entityScreen = world.WorldToScreen(render.WorldPosition, render.TerrainHeight);
 
+                if (this.Settings.ShowPostDeathLootShield && entity.TryGetComponent<WorldItem>(out _))
+                {
+                    this.recentLootPositions.Add((
+                        entityGrid,
+                        new Vector3(render.WorldPosition.X, render.WorldPosition.Y, render.WorldPosition.Z),
+                        render.TerrainHeight));
+                    continue;
+                }
+
+                if (this.Settings.ShowPostDeathLootShield &&
+                    entity.EntityType == EntityTypes.Monster &&
+                    entity.EntityState != EntityStates.MonsterFriendly &&
+                    entity.TryGetComponent<Life>(out var deadLife) && !deadLife.IsAlive &&
+                    entity.TryGetComponent<ObjectMagicProperties>(out var deadOmp) &&
+                    deadOmp.Rarity >= Rarity.Rare)
+                {
+                    if (!this.recentDeadBosses.ContainsKey(entity.Id))
+                    {
+                        this.recentDeadBosses[entity.Id] = (entityGrid, nowMs, deadOmp.Rarity == Rarity.Unique ? "BOSS" : "RARE");
+                    }
+
+                    continue;
+                }
+
                 if (this.Settings.ShowVolatileTimers && IsHazardEntity(entity, path))
                 {
                     if (!this.hazardFirstSeenMs.TryGetValue(entity.Id, out var seenAt))
@@ -182,6 +233,12 @@ namespace WorldDrawing
                     var ageSec = (nowMs - seenAt) / 1000f;
                     const float hazardRadiusGrid = 14f;
                     this.activeDangerZones.Add((entityGrid, hazardRadiusGrid));
+                    var datLeft = -1f;
+                    if (entity.TryGetComponent<DiesAfterTime>(out var datProbe) && datProbe.HasValidTimer)
+                    {
+                        datLeft = datProbe.TimeLeft;
+                    }
+                    this.activePostDeathHazards.Add((entityGrid, hazardRadiusGrid, datLeft));
 
                     if (entityScreen != Vector2.Zero)
                     {
@@ -225,6 +282,7 @@ namespace WorldDrawing
                 {
                     var geRadiusGrid = ge.RadiusGrid;
                     this.activeDangerZones.Add((entityGrid, geRadiusGrid));
+                    this.activePostDeathHazards.Add((entityGrid, geRadiusGrid, -1f));
                     if (entityScreen != Vector2.Zero)
                     {
                         var edgeWorld = new StdTuple3D<float>
@@ -255,6 +313,19 @@ namespace WorldDrawing
                 if (!this.Settings.ShowThreatTelegraphs)
                 {
                     continue;
+                }
+
+                if (entity.EntityType == EntityTypes.Monster &&
+                    entity.EntityState != EntityStates.MonsterFriendly &&
+                    entity.EntityState != EntityStates.PinnacleBossHidden &&
+                    entity.TryGetComponent<Life>(out var monLife) && monLife.IsAlive &&
+                    this.Settings.EnableConquerorsGuard &&
+                    this.Settings.ShowSiegeRangedPriority &&
+                    this.conquerorsOverlay != null &&
+                    this.conquerorsOverlay.IsInConquerorArea &&
+                    CombatThreatClassifier.IsSiegeRangedPath(path))
+                {
+                    this.conquerorsOverlay.DrawSiegeRangedTag(draw, world, render, playerScreen, entityScreen, pulse);
                 }
 
                 if (entity.EntityType == EntityTypes.Monster &&
@@ -451,37 +522,126 @@ namespace WorldDrawing
                 }
             }
 
-            if (this.Settings.ShowSafeSpotSuggestion && this.activeDangerZones.Count > 0)
+            var hasPostDeathLootHazard = false;
+            if (this.Settings.ShowPostDeathLootShield && this.activePostDeathHazards.Count > 0)
             {
-                var immediateDanger = false;
+                foreach (var kv in this.recentDeadBosses)
+                {
+                    if (nowMs - kv.Value.DiedMs > 4500)
+                    {
+                        this.staleScratch.Add(kv.Key);
+                        continue;
+                    }
+
+                    foreach (var haz in this.activePostDeathHazards)
+                    {
+                        if (Vector2.Distance(kv.Value.GridPos, haz.GridPos) <= haz.Radius + 10f)
+                        {
+                            hasPostDeathLootHazard = true;
+                            var bScreen = world.WorldToScreen(
+                                new StdTuple3D<float> { X = kv.Value.GridPos.X * worldToGrid, Y = kv.Value.GridPos.Y * worldToGrid, Z = 0f },
+                                playerHeight);
+                            if (bScreen != Vector2.Zero)
+                            {
+                                var msg = haz.TimeLeft > 0f ? $"ESPERA {haz.TimeLeft:0.1}s" : "PERIGO PÓS-MORTE!";
+                                var r = 24f + (4f * pulse);
+                                draw.AddCircle(bScreen, r, 0xFF2222FFu, 24, 3.0f);
+                                draw.AddRectFilled(bScreen - new Vector2(56f, r + 19f), bScreen + new Vector2(56f, -r - 2f), 0xDD000033u, 3f);
+                                draw.AddText(bScreen - new Vector2(50f, r + 17f), 0xFF5555FFu, msg);
+                            }
+
+                            break;
+                        }
+                    }
+                }
+
+                foreach (var deadId in this.staleScratch)
+                {
+                    this.recentDeadBosses.Remove(deadId);
+                }
+
+                this.staleScratch.Clear();
+
+                foreach (var loot in this.recentLootPositions)
+                {
+                    foreach (var haz in this.activePostDeathHazards)
+                    {
+                        if (Vector2.Distance(loot.GridPos, haz.GridPos) <= haz.Radius + 10f)
+                        {
+                            hasPostDeathLootHazard = true;
+                            var lScreen = world.WorldToScreen(
+                                new StdTuple3D<float> { X = loot.WorldPos.X, Y = loot.WorldPos.Y, Z = loot.WorldPos.Z },
+                                loot.TerrainHeight);
+                            if (lScreen != Vector2.Zero)
+                            {
+                                var msg = haz.TimeLeft > 0f ? $"ESPERA {haz.TimeLeft:0.1}s" : "LOOT EM PERIGO!";
+                                var r = 20f + (3f * pulse);
+                                draw.AddCircle(lScreen, r, 0xFF2222FFu, 20, 2.5f);
+                                draw.AddRectFilled(lScreen - new Vector2(52f, r + 18f), lScreen + new Vector2(52f, -r - 2f), 0xDD000033u, 3f);
+                                draw.AddText(lScreen - new Vector2(46f, r + 16f), 0xFF5555FFu, msg);
+                            }
+
+                            break;
+                        }
+                    }
+                }
+            }
+
+            var immediateDanger = false;
+            var bestSafeGrid = Vector2.Zero;
+            var bestSafeScreen = Vector2.Zero;
+            if (this.activeDangerZones.Count > 0)
+            {
                 foreach (var dz in this.activeDangerZones)
                 {
-                    if (Vector2.Distance(playerGrid, dz.GridPos) <= 22f)
+                    if (Vector2.Distance(playerGrid, dz.GridPos) <= dz.Radius + 10f)
                     {
                         immediateDanger = true;
                         break;
                     }
                 }
 
-                if (immediateDanger)
+                if (immediateDanger && this.Settings.ShowSafeSpotSuggestion)
                 {
                     var safeGrid = FindBestSafeSpot(area, playerGrid, this.activeDangerZones);
                     if (safeGrid.HasValue)
                     {
-                        var pScreen = world.WorldToScreen(playerRender.WorldPosition, playerHeight);
+                        bestSafeGrid = safeGrid.Value;
+                        var pScreen = playerScreen;
                         var sScreen = world.WorldToScreen(
                             new StdTuple3D<float> { X = safeGrid.Value.X * worldToGrid, Y = safeGrid.Value.Y * worldToGrid, Z = 0f },
                             playerHeight);
+                        bestSafeScreen = sScreen;
                         if (pScreen != Vector2.Zero && sScreen != Vector2.Zero)
                         {
-                            draw.AddLine(pScreen, sScreen, 0xDD44FF44u, 2.5f);
-                            draw.AddCircleFilled(sScreen, 16f, 0x4444FF44u);
-                            draw.AddCircle(sScreen, 16f, 0xFF44FF44u, 20, 2.5f);
-                            draw.AddText(sScreen - new Vector2(16f, 7f), 0xFFFFFFFFu, "SAFE");
+                            var dir = sScreen - pScreen;
+                            var len = dir.Length();
+                            if (len > 1f) dir /= len;
+                            var perp = new Vector2(-dir.Y, dir.X);
+                            var tip = sScreen - (dir * 16f);
+                            var arrowAlpha = (uint)Math.Clamp(pulse * 255f, 160f, 255f) << 24;
+                            var arrowCol = 0x0044FF44u | arrowAlpha;
+                            draw.AddLine(pScreen, tip, arrowCol, 3.6f);
+                            draw.AddTriangleFilled(
+                                tip,
+                                tip - (dir * 12f) + (perp * 7f),
+                                tip - (dir * 12f) - (perp * 7f),
+                                arrowCol);
+                            draw.AddCircleFilled(sScreen, 18f, 0x4444FF44u);
+                            draw.AddCircle(sScreen, 18f, arrowCol, 24, 2.8f);
+                            draw.AddText(sScreen - new Vector2(28f, 7f), 0xFFFFFFFFu, "ROLE AQUI");
                         }
                     }
                 }
             }
+
+            CombatThreatClassifier.UpdateSafeDodgeTelemetry(new SafeDodgeTelemetry(
+                nowMs,
+                immediateDanger,
+                hasPostDeathLootHazard,
+                this.activeDangerZones.Count,
+                bestSafeGrid,
+                bestSafeScreen));
 
             if (this.projectileTracks.Count > this.seenIds.Count + 64)
             {
@@ -517,6 +677,7 @@ namespace WorldDrawing
         {
             this.onAreaChangeCoroutine?.Cancel();
             this.onAreaChangeCoroutine = null;
+            this.conquerorsOverlay?.Save();
             this.ClearAll();
         }
 
@@ -529,6 +690,8 @@ namespace WorldDrawing
                 this.Settings = JsonConvert.DeserializeObject<WorldDrawingSettings>(content) ?? new WorldDrawingSettings();
             }
 
+            this.conquerorsOverlay = new ConquerorsSiegeOverlay(this.DllDirectory);
+            this.conquerorsOverlay.Load();
             this.onAreaChangeCoroutine = CoroutineHandler.Start(this.OnAreaChange());
         }
 
@@ -566,36 +729,41 @@ namespace WorldDrawing
             Vector2 playerGrid,
             List<(Vector2 GridPos, float Radius)> dangerZones)
         {
-            const float candidateRadius = 22f;
-            const int directions = 12;
+            ReadOnlySpan<float> rings = stackalloc float[] { 18f, 28f };
+            const int directions = 24;
             Vector2? best = null;
             var bestScore = -1f;
             var walkable = area.GridWalkableData;
             var bytesPerRow = area.TerrainMetadata.BytesPerRow;
 
-            for (var i = 0; i < directions; i++)
+            foreach (var candidateRadius in rings)
             {
-                var angle = (MathF.PI * 2f * i) / directions;
-                var candidate = playerGrid + new Vector2(MathF.Cos(angle) * candidateRadius, MathF.Sin(angle) * candidateRadius);
-                if (!IsLineClear(walkable, bytesPerRow, playerGrid, candidate))
+                var distancePenalty = candidateRadius > 20f ? 2.5f : 0f;
+                for (var i = 0; i < directions; i++)
                 {
-                    continue;
-                }
-
-                var minClearance = float.MaxValue;
-                foreach (var dz in dangerZones)
-                {
-                    var d = Vector2.Distance(candidate, dz.GridPos) - dz.Radius;
-                    if (d < minClearance)
+                    var angle = (MathF.PI * 2f * i) / directions;
+                    var candidate = playerGrid + new Vector2(MathF.Cos(angle) * candidateRadius, MathF.Sin(angle) * candidateRadius);
+                    if (!IsLineClear(walkable, bytesPerRow, playerGrid, candidate))
                     {
-                        minClearance = d;
+                        continue;
                     }
-                }
 
-                if (minClearance > bestScore)
-                {
-                    bestScore = minClearance;
-                    best = candidate;
+                    var minClearance = float.MaxValue;
+                    foreach (var dz in dangerZones)
+                    {
+                        var d = Vector2.Distance(candidate, dz.GridPos) - dz.Radius;
+                        if (d < minClearance)
+                        {
+                            minClearance = d;
+                        }
+                    }
+
+                    var score = minClearance - distancePenalty;
+                    if (score > bestScore)
+                    {
+                        bestScore = score;
+                        best = candidate;
+                    }
                 }
             }
 
@@ -803,11 +971,16 @@ namespace WorldDrawing
             this.projectileTracks.Clear();
             this.activeCastStartMs.Clear();
             this.hazardFirstSeenMs.Clear();
+            this.recentDeadBosses.Clear();
+            this.recentLootPositions.Clear();
+            this.activePostDeathHazards.Clear();
             this.activeDangerZones.Clear();
             this.mapPreloadScanned = false;
             this.mapPreloadBanner = string.Empty;
             this.mapPreloadBannerUntilMs = 0;
+            this.conquerorsOverlay?.OnAreaChanged();
             this.tacticalHud.Reset();
+            CombatThreatClassifier.UpdateSafeDodgeTelemetry(default);
         }
     }
 }

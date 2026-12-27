@@ -103,6 +103,16 @@ namespace LootValue
         private DateTime nextRecombinatorScanUtc = DateTime.MinValue;
         private bool isRecombinatorOpen;
         private RecombinatorAdvice? cachedRecombinatorAdvice;
+        private int cachedHildaWindowIndex = -1;
+        private DateTime nextHildaScanUtc = DateTime.MinValue;
+        private bool isHildaOpen;
+        private HildaBoardAdvice? cachedHildaAdvice;
+        private int cachedReforgeWindowIndex = -1;
+        private DateTime nextReforgeScanUtc = DateTime.MinValue;
+        private bool isReforgeOpen;
+        private ReforgingBenchAdvice? cachedReforgeAdvice;
+        private ReforgingBenchAdvice? hoveredReforgeAdvice;
+        private IntPtr lastHoveredReforgeAddr;
         private string liveAngeMarketRatio = string.Empty;
         private string liveAngeOrderRatio = string.Empty;
         private string liveAngeGoldFee = string.Empty;
@@ -135,6 +145,7 @@ namespace LootValue
         private bool craftCoachOpen;
         private bool craftCoachPrevHit;
         private CraftAdvice? cachedCraftAdvice;
+        private ReforgingBenchAdvice? cachedCraftReforgeAdvice;
         private DateTime nextCraftRefreshUtc = DateTime.MinValue;
         private double lastDrawMs;
         private double peakDrawMs;
@@ -314,6 +325,9 @@ namespace LootValue
             ImGui.Checkbox("Trial of Chaos / Ultimatum EV & Risk Advisor", ref this.Settings.ShowUltimatumAdvisor);
             ImGui.Checkbox("Incursion 2 / Vaal Temple Optimizer", ref this.Settings.ShowIncursionAdvisor);
             ImGui.Checkbox("Recombinator EV Calculator", ref this.Settings.ShowRecombinatorAdvisor);
+            ImGui.Checkbox("Varric's Reforging Bench Guard (Forgemarks + Bloodvials)", ref this.Settings.ShowReforgingBenchGuard);
+            ImGui.Checkbox("Map Power & T16 Corruption Verdicts (Waystones)", ref this.Settings.ShowMapPowerAndT16Verdict);
+            ImGui.Checkbox("Hilda Master Board / Grand Expedition EV Optimizer", ref this.Settings.ShowHildaBoardAdvisor);
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
@@ -611,6 +625,25 @@ namespace LootValue
                 if (this.isRecombinatorOpen && this.cachedRecombinatorAdvice != null)
                 {
                     this.DrawRecombinatorAdvisorOverlay(this.cachedRecombinatorAdvice);
+                }
+            }
+
+            if (this.Settings.ShowHildaBoardAdvisor)
+            {
+                this.ScanHildaPanel();
+                if (this.isHildaOpen && this.cachedHildaAdvice != null)
+                {
+                    this.DrawHildaAdvisorOverlay(this.cachedHildaAdvice);
+                }
+            }
+
+            if (this.Settings.ShowReforgingBenchGuard)
+            {
+                this.ScanReforgingBenchPanel();
+                var reforgeToDraw = this.isReforgeOpen ? this.cachedReforgeAdvice : this.hoveredReforgeAdvice;
+                if (reforgeToDraw != null)
+                {
+                    this.DrawReforgingGuardOverlay(reforgeToDraw);
                 }
             }
 
@@ -1512,6 +1545,122 @@ namespace LootValue
             ImGui.End();
         }
 
+        private void ScanHildaPanel()
+        {
+            var now = DateTime.UtcNow;
+            if (now < this.nextHildaScanUtc) return;
+            this.nextHildaScanUtc = now.AddMilliseconds(250);
+
+            var winAddr = this.ResolveNamedGameUiWindow(ref this.cachedHildaWindowIndex, "Hilda", "AtlasMaster", "Grand Expedition", "GrandExpedition");
+            if (winAddr == IntPtr.Zero)
+            {
+                this.isHildaOpen = false;
+                this.cachedHildaAdvice = null;
+                return;
+            }
+
+            this.isHildaOpen = true;
+            var texts = new List<string>();
+            this.CollectUltimatumModTexts(winAddr, 0, texts);
+            this.cachedHildaAdvice = MapPowerAndHildaAdvisor.EvaluateHildaOptions(texts);
+        }
+
+        private void DrawHildaAdvisorOverlay(HildaBoardAdvice advice)
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 180f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.92f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoNav;
+            if (!ImGui.Begin("###HildaBoardAdvisor", flags))
+            {
+                ImGui.End();
+                return;
+            }
+
+            var col = advice.BestTier is "S+" or "S"
+                ? new Vector4(0.35f, 1f, 0.55f, 1f)
+                : new Vector4(1f, 0.85f, 0.35f, 1f);
+            ImGui.PushStyleColor(ImGuiCol.Text, col);
+            ImGui.TextUnformatted($"BEST PICK [{advice.BestTier}]: {advice.BestPick}");
+            ImGui.PopStyleColor();
+            ImGui.TextUnformatted(advice.Reason);
+            foreach (var line in advice.RankedOptions)
+            {
+                ImGui.TextDisabled(line);
+            }
+
+            ImGui.End();
+        }
+
+        private void ScanReforgingBenchPanel()
+        {
+            var now = DateTime.UtcNow;
+            if (now < this.nextReforgeScanUtc) return;
+            this.nextReforgeScanUtc = now.AddMilliseconds(250);
+
+            var winAddr = this.ResolveNamedGameUiWindow(ref this.cachedReforgeWindowIndex, "Reforg", "Varric", "Bloodforge");
+            if (winAddr == IntPtr.Zero)
+            {
+                this.isReforgeOpen = false;
+                this.cachedReforgeAdvice = null;
+                return;
+            }
+
+            this.isReforgeOpen = true;
+            this.cachedReforgeAdvice = null;
+            if (PluginUiElementReflection.TryGetAbsoluteRect(winAddr, out var wPos, out var wSize))
+            {
+                var slots = this.ScanItemSlots(winAddr, wPos, wSize, out _);
+                foreach (var s in slots)
+                {
+                    if (s.ItemAddress == IntPtr.Zero) continue;
+                    var it = ReadFreshItem(s.ItemAddress);
+                    if (it == null) continue;
+                    var advice = ReforgingBenchAdvisor.Analyze(it);
+                    if (advice != null)
+                    {
+                        this.cachedReforgeAdvice = advice;
+                        break;
+                    }
+                }
+            }
+        }
+
+        private void DrawReforgingGuardOverlay(ReforgingBenchAdvice advice)
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 240f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.93f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoNav |
+                                           ImGuiWindowFlags.NoCollapse;
+            if (!ImGui.Begin("Varric Reforging Guard##ReforgeGuard", flags))
+            {
+                ImGui.End();
+                return;
+            }
+
+            var headerCol = advice.BlockedWarning
+                ? new Vector4(1f, 0.35f, 0.35f, 1f)
+                : new Vector4(0.35f, 1f, 0.45f, 1f);
+            ImGui.TextColored(headerCol, $"{advice.ItemTitle} [{advice.SlotCategory}]");
+            ImGui.TextColored(headerCol, advice.Verdict);
+            ImGui.Text($"Forgemark: {advice.RecommendedForgemark}");
+            ImGui.TextColored(new Vector4(0.4f, 0.9f, 1f, 1f), $"Bloodvial: {advice.RecommendedBloodvial} ({advice.BloodforgedHighlight})");
+            if (advice.TrashMods.Count > 0)
+            {
+                ImGui.Separator();
+                ImGui.TextColored(new Vector4(1f, 0.55f, 0.35f, 1f), "MARCAR C/ FORGEMARK (lixo):");
+                foreach (var t in advice.TrashMods) ImGui.TextDisabled($"- {t}");
+            }
+
+            ImGui.End();
+        }
+
         private void ScanRecombinatorPanel()
         {
             var now = DateTime.UtcNow;
@@ -1950,6 +2099,27 @@ namespace LootValue
                              (IsAnySlotHovered(this.cachedLeftSlots, leftScroll) ||
                               IsAnySlotHovered(this.cachedRightSlots, rightScroll) ||
                               IsAnySlotHovered(this.cachedRitualSlots, ritualScroll));
+
+            if (this.Settings.ShowReforgingBenchGuard && !this.isReforgeOpen)
+            {
+                var hAddr = GetHoveredSlotItemAddress(this.cachedLeftSlots, leftScroll);
+                if (hAddr == IntPtr.Zero) hAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
+                if (hAddr != this.lastHoveredReforgeAddr)
+                {
+                    this.lastHoveredReforgeAddr = hAddr;
+                    if (hAddr != IntPtr.Zero)
+                    {
+                        var hItem = ReadFreshItem(hAddr);
+                        this.hoveredReforgeAdvice = hItem != null && ReforgingBenchAdvisor.IsForgemarkOrBloodvial(hItem)
+                            ? ReforgingBenchAdvisor.Analyze(hItem)
+                            : null;
+                    }
+                    else
+                    {
+                        this.hoveredReforgeAdvice = null;
+                    }
+                }
+            }
             this.DrawItemSlots(this.cachedLeftSlots, this.Settings.ShowStashOverlay, hidePrices, leftScroll, pulseSteals: true);
             this.DrawItemSlots(this.cachedRightSlots, this.Settings.ShowInventoryOverlay, hidePrices, rightScroll, pulseSteals: false);
             this.DrawItemSlots(this.cachedRitualSlots, this.Settings.ShowRitualOverlay, hidePrices, ritualScroll, pulseSteals: false);
@@ -2570,6 +2740,9 @@ namespace LootValue
 
                     this.craftCoachPrevHit = advice.TargetHit;
                     this.cachedCraftAdvice = advice;
+                    this.cachedCraftReforgeAdvice = this.Settings.ShowReforgingBenchGuard
+                        ? ReforgingBenchAdvisor.Analyze(item)
+                        : null;
                 }
             }
 
@@ -2599,6 +2772,18 @@ namespace LootValue
                     {
                         ImGui.TextDisabled(line);
                     }
+                }
+
+                if (this.Settings.ShowReforgingBenchGuard && this.cachedCraftReforgeAdvice != null)
+                {
+                    var rAdvice = this.cachedCraftReforgeAdvice;
+                    ImGui.Separator();
+                    var rCol = rAdvice.BlockedWarning
+                        ? new Vector4(1f, 0.35f, 0.35f, 1f)
+                        : new Vector4(0.35f, 1f, 0.45f, 1f);
+                    ImGui.TextColored(rCol, $"Reforge 1-Shot: {rAdvice.Verdict}");
+                    ImGui.TextDisabled($"Forgemark: {rAdvice.RecommendedForgemark}");
+                    ImGui.TextDisabled($"Bloodvial: {rAdvice.RecommendedBloodvial} ({rAdvice.BloodforgedHighlight})");
                 }
             }
 

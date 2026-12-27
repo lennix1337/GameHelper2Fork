@@ -256,6 +256,13 @@
                 ImGui.Checkbox("Reveal Sanctified / Unique / Lineage / Citadel in fog", ref Settings.ShowFogXRay);
                 if (Settings.ShowFogXRay)
                     ImGui.SliderInt("Fog X-Ray Max Hops", ref Settings.FogXRayMaxHops, 4, 40);
+                ImGui.Checkbox("Enable Atlas 1.0 GPS Router Bar (Castles/Fire/Towers/Fortress)", ref Settings.EnableAtlasGpsHud);
+                ImGui.Checkbox("Show Tablet Overlap Heatmap & Top 3 Towers", ref Settings.ShowTabletOverlapHeatmap);
+                if (Settings.ShowTabletOverlapHeatmap)
+                {
+                    if (ImGui.SliderFloat("Tablet Overlap Radius (grid)", ref Settings.TabletOverlapRadius, 6f, 20f, "%.0f"))
+                        heatmapGen++;
+                }
                 ImGui.TreePop();
             }
 
@@ -807,6 +814,8 @@
                 if (ritualLineMode && Settings.ShowRitualPlanner)
                     DrawPlannerOverlay(drawList, ImGui.GetIO().DisplaySize * 0.5f, uiScale);
 
+                DrawAtlasGpsAndHeatmap(drawList, panelRect, uiScale, shiftedCenters, screenBounds);
+
                 drawList.ChannelsMerge();
                 if (ritualLineMode && Settings.ShowRitualPlanner)
                     DrawPlannerWindow();
@@ -981,6 +990,7 @@
                     cachedAccessible.Add(nd.GridPosition);
             }
             cachedBfsTree = MultiSourceBfs(cachedRouteGraph, cachedAccessible, new HashSet<StdTuple2D<int>>(), routingExcluded);
+            heatmapGen++;
         }
 
         private static AtlasNodeState ToAtlasNodeState(AtlasMapNodeState state)

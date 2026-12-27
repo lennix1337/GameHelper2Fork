@@ -93,6 +93,26 @@ namespace WorldDrawing
         public bool ShowGroundEffectHitboxes = true;
 
         /// <summary>
+        ///     Enable Conquerors of Wraeclast War-Table HUD (Army Power 5-battle rolling guard + Commander timers).
+        /// </summary>
+        public bool EnableConquerorsGuard = true;
+
+        /// <summary>
+        ///     Tag hostile ranged/artillery units with RANGED! priority crosshairs during Conqueror Sieges.
+        /// </summary>
+        public bool ShowSiegeRangedPriority = true;
+
+        /// <summary>
+        ///     Safe rolling 5-battle Army Power ceiling before enemy scaling snowballs.
+        /// </summary>
+        public int ConquerorsSafePowerCap = 4500;
+
+        /// <summary>
+        ///     Draw pulsing red lock rings + countdown over loot or corpses covered by active post-death hazards.
+        /// </summary>
+        public bool ShowPostDeathLootShield = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

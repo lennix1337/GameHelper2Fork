@@ -57,6 +57,15 @@ namespace LootValue
         /// <summary>Show the Recombinator EV advisor while the Recombinator panel is open.</summary>
         public bool ShowRecombinatorAdvisor = true;
 
+        /// <summary>Show Varric's Reforging Bench Guard (Forgemark/Bloodvial 1-shot safety) in Craft Coach and Bench UI.</summary>
+        public bool ShowReforgingBenchGuard = true;
+
+        /// <summary>Show Conquerors Map Power &amp; T16 Vaal corruption verdicts on T15/T16 Waystones.</summary>
+        public bool ShowMapPowerAndT16Verdict = true;
+
+        /// <summary>Show the Hilda Master Board / Grand Expedition EV optimizer when open.</summary>
+        public bool ShowHildaBoardAdvisor = true;
+
         /// <summary>Highlight valuable Expedition Logbooks (boss / faction / juice score) on ground and in stash.</summary>
         public bool HighlightGoodLogbooks = true;
 

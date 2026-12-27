@@ -168,7 +168,33 @@ namespace AutoHotKeyTrigger.ProfileManager.DynamicConditions
         public bool BossAimingAtPlayer { get; private set; }
 
         /// <summary>Gets whether an immediate emergency dodge roll should fire.</summary>
-        public bool PlayerInImmediateDanger => this.VolatileExplodingSoon || this.BossAimingAtPlayer;
+        public bool PlayerInImmediateDanger
+        {
+            get
+            {
+                if (this.VolatileExplodingSoon || this.BossAimingAtPlayer)
+                {
+                    return true;
+                }
+
+                var tel = CombatThreatClassifier.CurrentSafeDodgeTelemetry;
+                return tel.UpdatedMs > 0 &&
+                       Environment.TickCount64 - tel.UpdatedMs <= 250 &&
+                       (tel.HasImmediateDanger || tel.HasPostDeathLootHazard);
+            }
+        }
+
+        /// <summary>Gets whether an active post-death hazard is currently covering nearby loot or a boss corpse.</summary>
+        public bool PostDeathLootHazardActive
+        {
+            get
+            {
+                var tel = CombatThreatClassifier.CurrentSafeDodgeTelemetry;
+                return tel.UpdatedMs > 0 &&
+                       Environment.TickCount64 - tel.UpdatedMs <= 250 &&
+                       tel.HasPostDeathLootHazard;
+            }
+        }
 
         /// <summary>Returns true if any nearby Rare/Unique monster has a buff matching <paramref name="substring"/>.</summary>
         public bool HasNearbyBossBuff(string substring)

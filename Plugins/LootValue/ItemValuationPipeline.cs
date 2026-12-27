@@ -76,6 +76,13 @@ namespace LootValue
                 return (tabletTag, 0xFF00D7FFu, 0xCC00D7FFu);
             }
 
+            if (settings.ShowMapPowerAndT16Verdict &&
+                MapPowerAndHildaAdvisor.EvaluateWaystone(item) is var wsVerdict &&
+                wsVerdict != null)
+            {
+                return (wsVerdict.Value.Badge, wsVerdict.Value.Color, wsVerdict.Value.Border);
+            }
+
             if (settings.HighlightGoodLogbooks && LogbookEvaluator.Evaluate(item) is LogbookEvaluation logEval)
             {
                 return (logEval.Badge, logEval.BadgeColor, logEval.BorderColor);

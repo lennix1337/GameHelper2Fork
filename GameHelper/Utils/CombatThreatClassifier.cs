@@ -5,7 +5,38 @@
 namespace GameHelper.Utils
 {
     using System;
+    using System.Numerics;
     using GameHelper.RemoteEnums;
+
+    /// <summary>
+    ///     Lightweight snapshot published by WorldDrawing and consumed by AutoHotKeyTrigger
+    ///     without cross-plugin coupling.
+    /// </summary>
+    public readonly struct SafeDodgeTelemetry
+    {
+        public SafeDodgeTelemetry(
+            long updatedMs,
+            bool hasImmediateDanger,
+            bool hasPostDeathLootHazard,
+            int activeDangerCount,
+            Vector2 safeSpotGrid,
+            Vector2 safeSpotScreen)
+        {
+            this.UpdatedMs = updatedMs;
+            this.HasImmediateDanger = hasImmediateDanger;
+            this.HasPostDeathLootHazard = hasPostDeathLootHazard;
+            this.ActiveDangerCount = activeDangerCount;
+            this.SafeSpotGrid = safeSpotGrid;
+            this.SafeSpotScreen = safeSpotScreen;
+        }
+
+        public long UpdatedMs { get; }
+        public bool HasImmediateDanger { get; }
+        public bool HasPostDeathLootHazard { get; }
+        public int ActiveDangerCount { get; }
+        public Vector2 SafeSpotGrid { get; }
+        public Vector2 SafeSpotScreen { get; }
+    }
 
     /// <summary>
     ///     Single source of truth for PoE2 hazard entity paths and heavy boss/rare telegraph
@@ -18,6 +49,20 @@ namespace GameHelper.Utils
             "Volatile", "OnDeath", "BloodGlobule", "Detonate", "Meteor", "Mortar", "GroundEffect",
         };
 
+        private static readonly string[] SiegeRangedKeywords =
+        {
+            "Archer", "Bow", "Crossbow", "Arbalest", "Sniper", "Ranger", "Ranged",
+            "Artillery", "Mortar", "Bombard", "Mage", "Caster", "Wizard", "Sorcer",
+            "SpearThrow", "Javelin", "Skirmisher", "Cannon", "Ballista", "Sharpshooter",
+        };
+
+        private static readonly string[] ConquerorAreaKeywords =
+        {
+            "Castle", "Sanctuary", "Bastion", "Warcamp", "Besieged", "Fortress",
+            "Watchtower", "Outpost", "Sanguar", "Lazarin", "Rathmire", "Morukoa",
+            "Ezomyte", "Karui", "Maraketh", "Silas", "Warlord", "Stronghold",
+        };
+
         private static readonly string[] HeavyTelegraphKeywords =
         {
             "Slam", "Nova", "Beam", "Cleave", "Charge", "Leap", "Channel", "Meteor",
@@ -26,6 +71,29 @@ namespace GameHelper.Utils
         };
 
         private static readonly bool[] HeavyAnimLookup = BuildHeavyAnimLookup();
+        private static readonly object TelemetryLock = new();
+        private static SafeDodgeTelemetry currentTelemetry;
+
+        /// <summary>Gets the latest safe-dodge telemetry snapshot published by WorldDrawing.</summary>
+        public static SafeDodgeTelemetry CurrentSafeDodgeTelemetry
+        {
+            get
+            {
+                lock (TelemetryLock)
+                {
+                    return currentTelemetry;
+                }
+            }
+        }
+
+        /// <summary>Publishes a fresh safe-dodge telemetry snapshot for downstream consumers.</summary>
+        public static void UpdateSafeDodgeTelemetry(SafeDodgeTelemetry telemetry)
+        {
+            lock (TelemetryLock)
+            {
+                currentTelemetry = telemetry;
+            }
+        }
 
         /// <summary>Returns true if <paramref name="path"/> matches a known ground/on-death hazard.</summary>
         public static bool IsHazardPath(string? path)
@@ -38,6 +106,44 @@ namespace GameHelper.Utils
             foreach (var kw in HazardKeywords)
             {
                 if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Returns true if <paramref name="path"/> matches a hostile ranged/artillery unit for Conquerors Sieges.</summary>
+        public static bool IsSiegeRangedPath(string? path)
+        {
+            if (string.IsNullOrEmpty(path))
+            {
+                return false;
+            }
+
+            foreach (var kw in SiegeRangedKeywords)
+            {
+                if (path.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Returns true if <paramref name="areaName"/> matches a PoE2 1.0 Conqueror Castle, Stronghold, or Battle.</summary>
+        public static bool IsConquerorAreaName(string? areaName)
+        {
+            if (string.IsNullOrEmpty(areaName))
+            {
+                return false;
+            }
+
+            foreach (var kw in ConquerorAreaKeywords)
+            {
+                if (areaName.Contains(kw, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }

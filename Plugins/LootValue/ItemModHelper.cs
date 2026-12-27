@@ -66,14 +66,21 @@ namespace LootValue
 
             Inspect(mods.ImplicitMods);
             Inspect(mods.ExplicitMods);
-            if (tags.Count == 0)
+            var explicitCount = mods.ExplicitMods.Count;
+            if (tags.Count == 0 && explicitCount < 3)
             {
                 return null;
             }
 
+            var pwrSuffix = explicitCount >= 3 ? $" [{explicitCount}M+PWR]" : string.Empty;
+            if (tags.Count == 0)
+            {
+                return $"★ TAB{pwrSuffix}";
+            }
+
             return tags.Count <= 2
-                ? "★ " + string.Join("+", tags)
-                : $"★ {tags[0]}+{tags[1]}+{tags.Count - 2}";
+                ? "★ " + string.Join("+", tags) + pwrSuffix
+                : $"★ {tags[0]}+{tags[1]}+{tags.Count - 2}{pwrSuffix}";
         }
 
         public static string? GetDangerousWaystoneTag(Item item, string patternsCsv)

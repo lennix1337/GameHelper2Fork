@@ -73,6 +73,10 @@ namespace Atlas2
         public float ShipIconSize = 46f;
         public bool ShowFogXRay = true;
         public int FogXRayMaxHops = 18;
+        public bool EnableAtlasGpsHud = true;
+        public int AtlasGpsTargetMode = 0; // 0=Castles+Fire, 1=Castles, 2=Fire, 3=Towers, 4=Fortress/Citadels, 5=Sanct/Uniq, 6=Off
+        public bool ShowTabletOverlapHeatmap = true;
+        public float TabletOverlapRadius = 11f;
         public bool ShowRitualPrediction = false;
         public bool LogRitualRolls = false;
         public bool ShowRitualPlanner = true;
