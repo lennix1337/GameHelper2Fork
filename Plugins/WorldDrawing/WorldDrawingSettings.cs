@@ -159,13 +159,13 @@ namespace WorldDrawing
         public bool GroundShowUtilityShockChill = false;
 
         /// <summary>Minimum elapsed cast time (s) before dodging a Unique Boss slam.</summary>
-        public float UltraInstinctMinCastSec = 0.35f;
+        public float UltraInstinctMinCastSec = 0.40f;
 
         /// <summary>Maximum remaining fuse time (s) before dodging a hostile one-shot Volatile/bomb.</summary>
-        public float UltraInstinctMaxFuseSec = 0.55f;
+        public float UltraInstinctMaxFuseSec = 0.45f;
 
         /// <summary>Trigger radius (grid units) for Ultra-Instinct auto-dodge.</summary>
-        public float UltraInstinctTriggerRadius = 11f;
+        public float UltraInstinctTriggerRadius = 9f;
 
         /// <summary>Only trigger auto-dodge when player HP% is at or below this threshold (100 = always on lethal threats).</summary>
         public int UltraInstinctOnlyWhenHpBelowPct = 100;

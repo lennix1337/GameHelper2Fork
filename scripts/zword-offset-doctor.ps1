@@ -522,8 +522,8 @@ Add-OffsetCheck 'PlayerGold' 'GameRefPtr' 'GameOffsets\Objects\Components\Player
 Add-OffsetCheck 'PlayerGold' 'EconomyPtr' 'GameOffsets\Objects\Components\Player.cs' 'EconomyPtrOffset' $goldEcon
 Add-OffsetCheck 'PlayerGold' 'GoldOffset' 'GameOffsets\Objects\Components\Player.cs' 'GoldOffset'       $goldOff
 
-# 13. ActionWrapper Skill (dynamic via callers of GetComponent<Actor>)
-$awSkillPtr = ''; $awSkillId = ''
+# 13. ActionWrapper Skill & Active Flags (dynamic via callers of GetComponent<Actor>)
+$awSkillPtr = ''; $awSkillId = ''; $awStateFlags = ''; $awActionFlags = ''
 if ($actorGetAddr) {
     $awCallersJson = zword callers $ExePath $actorGetAddr | ConvertFrom-Json
     foreach ($caller in $awCallersJson.callers) {
@@ -531,12 +531,20 @@ if ($actorGetAddr) {
         if ($awCode -match '0x8ae1' -and $awCode -match 'uint8_t\s+pad_0\[(0x[0-9a-fA-F]+)\];\s*uint64_t\s+field_([0-9a-fA-F]+);\s*uint8_t\s+pad_[0-9a-fA-F]+\[0x[0-9a-fA-F]+\];\s*uint16_t\s+field_([0-9a-fA-F]+);') {
             $awSkillPtr = '0x' + $Matches[2]
             $awSkillId = '0x' + $Matches[3]
+            if ($awCode -match 'uint8_t\s+pad_258\[0x[0-9a-fA-F]+\];\s*uint8_t\s+field_([0-9a-fA-F]+);') {
+                $awStateFlags = '0x' + $Matches[1]
+            }
+            if ($awCode -match 'uint16_t\s+field_[0-9a-fA-F]+;\s*uint8_t\s+pad_[0-9a-fA-F]+\[0x[0-9a-fA-F]+\];\s*uint8_t\s+field_([0-9a-fA-F]+);') {
+                $awActionFlags = '0x' + $Matches[1]
+            }
             break
         }
     }
 }
-Add-OffsetCheck 'ActionWrapper' 'ActiveSkillPtr' 'GameOffsets\Objects\Components\Actor.cs' 'ActiveSkillPtr' $awSkillPtr
-Add-OffsetCheck 'ActionWrapper' 'ActionSkillId'  'GameOffsets\Objects\Components\Actor.cs' 'ActionSkillId'  $awSkillId
+Add-OffsetCheck 'Actor'         'ActionStateFlags' 'GameOffsets\Objects\Components\Actor.cs' 'ActionStateFlags' $awStateFlags
+Add-OffsetCheck 'ActionWrapper' 'ActiveSkillPtr'   'GameOffsets\Objects\Components\Actor.cs' 'ActiveSkillPtr'   $awSkillPtr
+Add-OffsetCheck 'ActionWrapper' 'ActionSkillId'    'GameOffsets\Objects\Components\Actor.cs' 'ActionSkillId'    $awSkillId
+Add-OffsetCheck 'ActionWrapper' 'ActionFlags'      'GameOffsets\Objects\Components\Actor.cs' 'ActionFlags'      $awActionFlags
 
 # 14. Chest
 $chestRow = ''

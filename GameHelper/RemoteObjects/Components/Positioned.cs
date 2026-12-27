@@ -77,8 +77,49 @@ namespace GameHelper.RemoteObjects.Components
             var reader = Core.Process.Handle;
             var data = reader.ReadMemory<PositionedOffsets>(this.Address);
             this.OwnerEntityAddress = data.Header.EntityPtr;
-            this.Flags = data.Reaction;
-            this.IsFriendly = EntityHelper.IsFriendly(data.Reaction);
+            var reaction = data.Reaction;
+            var friendly = EntityHelper.IsFriendly(reaction);
+
+            // Walk native PoE2 owner/spawner chain verified via zword (sub_142105370):
+            // Entity + 0xC8 -> owner entity -> Positioned (+0x98) -> Reaction (+0x1E0).
+            if (!friendly && data.Header.EntityPtr != IntPtr.Zero && (long)data.Header.EntityPtr > 0x10000)
+            {
+                var playerAddr = Core.States?.InGameStateObject?.CurrentAreaInstance?.Player?.Address ?? IntPtr.Zero;
+                var curEntity = data.Header.EntityPtr;
+                for (var hop = 0; hop < 6; hop++)
+                {
+                    if (!reader.TryReadMemory<IntPtr>(curEntity + 0xC8, out var parentEntity) ||
+                        parentEntity == IntPtr.Zero ||
+                        (long)parentEntity <= 0x10000 ||
+                        parentEntity == curEntity)
+                    {
+                        break;
+                    }
+
+                    if (playerAddr != IntPtr.Zero && parentEntity == playerAddr)
+                    {
+                        friendly = true;
+                        break;
+                    }
+
+                    if (reader.TryReadMemory<IntPtr>(parentEntity + 0x98, out var parentPosPtr) &&
+                        (long)parentPosPtr > 0x10000 &&
+                        reader.TryReadMemory<byte>(parentPosPtr + 0x1E0, out var parentReaction))
+                    {
+                        reaction = parentReaction;
+                        if (EntityHelper.IsFriendly(parentReaction))
+                        {
+                            friendly = true;
+                            break;
+                        }
+                    }
+
+                    curEntity = parentEntity;
+                }
+            }
+
+            this.Flags = reaction;
+            this.IsFriendly = friendly;
             this.EntitySize = Math.Max(0, (int)data.EntitySize);
             this.Rotation = float.IsFinite(data.Rotation) ? data.Rotation : 0f;
         }

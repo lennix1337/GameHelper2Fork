@@ -86,6 +86,16 @@ namespace WorldDrawing
         private long flashUntilMs;
         private string flashText = string.Empty;
         private uint flashColor;
+        private readonly System.Collections.Generic.List<string> recentDodgeLog = new();
+        private readonly object logLock = new();
+
+        public string[] GetRecentDodgeLogSnapshot()
+        {
+            lock (this.logLock)
+            {
+                return this.recentDodgeLog.ToArray();
+            }
+        }
 
         public void Reset()
         {
@@ -93,7 +103,7 @@ namespace WorldDrawing
             this.flashText = string.Empty;
         }
 
-        public void TryTriggerAutoDodge(Vector2 safeSpotScreen, string reason, WorldDrawingSettings settings)
+        public void TryTriggerAutoDodge(Vector2 safeSpotScreen, string reason, string detail, WorldDrawingSettings settings)
         {
             if (!settings.EnableUltraInstinct ||
                 !settings.AutoSteerDodge ||
@@ -124,6 +134,16 @@ namespace WorldDrawing
             this.flashText = string.IsNullOrWhiteSpace(reason) ? "ULTRA DODGE!" : $"ULTRA DODGE ({reason})!";
             this.flashColor = 0xFF33EEFFu;
             this.flashUntilMs = nowMs + 850;
+            var shortDetail = string.IsNullOrWhiteSpace(detail) ? "-" : (detail.Length > 42 ? detail[^42..] : detail);
+            var entry = $"{DateTime.Now:HH:mm:ss} | {reason} | {shortDetail}";
+            lock (this.logLock)
+            {
+                this.recentDodgeLog.Insert(0, entry);
+                if (this.recentDodgeLog.Count > 8)
+                {
+                    this.recentDodgeLog.RemoveAt(this.recentDodgeLog.Count - 1);
+                }
+            }
 
             _ = Task.Run(() =>
             {

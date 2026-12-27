@@ -76,6 +76,12 @@ namespace GameHelper.RemoteObjects.Components
         /// <summary>Gets a value indicating whether the actor has a valid active action target.</summary>
         public bool HasCurrentAction { get; private set; }
 
+        /// <summary>Gets whether the current action is natively active (Actor+0x2B0 bit 0x02 &amp; ActionFlags bit 0x20 == 0).</summary>
+        public bool IsActionActive { get; private set; }
+
+        /// <summary>Gets the native target entity pointer from ActionWrapper (+0x168).</summary>
+        public IntPtr ActionTargetEntityPtr { get; private set; }
+
         /// <summary>Gets the raw flags from the actor's active action wrapper (bit 13 = ground target).</summary>
         public ushort ActionFlags { get; private set; }
 
@@ -91,6 +97,8 @@ namespace GameHelper.RemoteObjects.Components
             base.CleanUpData();
             this.DeployedEntityRecords = Array.Empty<DeployedEntityStructure>();
             this.HasCurrentAction = false;
+            this.IsActionActive = false;
+            this.ActionTargetEntityPtr = IntPtr.Zero;
             this.ActionFlags = 0;
             this.ActionTargetGrid = default;
             this.ActionDestinationGrid = default;
@@ -280,14 +288,20 @@ namespace GameHelper.RemoteObjects.Components
             this.OwnerEntityAddress = data.Header.EntityPtr;
             this.Animation = (Animation)data.AnimationId;
             this.HasCurrentAction = false;
+            this.IsActionActive = false;
+            this.ActionTargetEntityPtr = IntPtr.Zero;
             this.ActionFlags = 0;
             this.ActionSkillId = 0;
             this.ActionSkillName = null;
             this.ActionTargetGrid = default;
             this.ActionDestinationGrid = default;
+            var actionActiveBit = (data.ActionStateFlags & 0x02) != 0;
             if (data.CurrentActionPtr != IntPtr.Zero)
             {
                 var action = reader.ReadMemory<ActionWrapperOffset>(data.CurrentActionPtr);
+                var actionCancelled = (action.ActionFlags & 0x20) != 0;
+                this.IsActionActive = actionActiveBit && !actionCancelled;
+                this.ActionTargetEntityPtr = action.TargetEntityPtr;
                 this.ActionSkillId = action.ActionSkillId;
                 if (action.ActiveSkillPtr != IntPtr.Zero && (long)action.ActiveSkillPtr > 0x10000)
                 {
@@ -313,7 +327,7 @@ namespace GameHelper.RemoteObjects.Components
 
                 var tx = action.TargetLocation.X;
                 var ty = action.TargetLocation.Y;
-                if ((tx != 0 || ty != 0) && Math.Abs(tx) < 50000 && Math.Abs(ty) < 50000)
+                if (this.IsActionActive && (tx != 0 || ty != 0) && Math.Abs(tx) < 50000 && Math.Abs(ty) < 50000)
                 {
                     this.HasCurrentAction = true;
                     this.ActionFlags = action.ActionFlags;

@@ -112,6 +112,20 @@ namespace GameHelper.Utils
             "Ezomyte", "Karui", "Maraketh", "Silas", "Warlord", "Stronghold",
         };
 
+        private static readonly string[] IgnoredBossSkillKeywords =
+        {
+            "Default", "Melee", "Basic", "Walk", "Move", "Idle", "Turn", "Step", "Taunt",
+        };
+
+        private static readonly string[] LethalBossSkillKeywords =
+        {
+            "Slam", "Meteor", "Beam", "Laser", "Nova", "Explosion", "Sunder", "Comet",
+            "Volcano", "Breath", "Execute", "Crash", "Blast", "Cascade", "Fissure",
+            "Collapse", "Annihilat", "Obliterat", "Stomp", "Quake", "Cataclysm",
+            "Detonate", "Geyser", "Eruption", "Barrage", "Shatter", "Cleave", "Sweep",
+            "Charge", "Leap", "Dive", "Mortar", "Orb",
+        };
+
         private static readonly string[] HeavyTelegraphKeywords =
         {
             "Slam", "Nova", "Beam", "Cleave", "Charge", "Leap", "Channel", "Meteor",
@@ -261,6 +275,33 @@ namespace GameHelper.Utils
             foreach (var kw in ConquerorAreaKeywords)
             {
                 if (areaName.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>Returns true if <paramref name="skillName"/> represents a lethal boss telegraph rather than a basic attack/walk.</summary>
+        public static bool IsLethalBossSkillName(string? skillName)
+        {
+            if (string.IsNullOrWhiteSpace(skillName))
+            {
+                return false;
+            }
+
+            foreach (var bad in IgnoredBossSkillKeywords)
+            {
+                if (skillName.Contains(bad, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            foreach (var kw in LethalBossSkillKeywords)
+            {
+                if (skillName.Contains(kw, StringComparison.OrdinalIgnoreCase))
                 {
                     return true;
                 }

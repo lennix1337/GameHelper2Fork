@@ -29,6 +29,9 @@ namespace GameHelper.RemoteObjects.Components
         /// <summary>Gets whether the effect is active (+0x82 != 0).</summary>
         public bool IsActive { get; private set; }
 
+        /// <summary>Gets the native GroundEffectTypes.dat id resolved from +0x58 (verified via zword).</summary>
+        public string GroundTypeId { get; private set; } = string.Empty;
+
         /// <summary>Gets whether this represents a valid active ground hazard with a sane radius.</summary>
         public bool IsActiveEffect =>
             !this.IsDisabled &&
@@ -45,13 +48,14 @@ namespace GameHelper.RemoteObjects.Components
             this.BaseRadius = 0;
             this.IsDisabled = true;
             this.IsActive = false;
+            this.GroundTypeId = string.Empty;
         }
 
         /// <inheritdoc />
         internal override void ToImGui()
         {
             base.ToImGui();
-            ImGui.Text($"BaseRadius: {this.BaseRadius} | Active: {this.IsActive} | Disabled: {this.IsDisabled}");
+            ImGui.Text($"Type: {this.GroundTypeId} | BaseRadius: {this.BaseRadius} | Active: {this.IsActive} | Disabled: {this.IsDisabled}");
         }
 
         /// <inheritdoc />
@@ -63,6 +67,28 @@ namespace GameHelper.RemoteObjects.Components
             this.BaseRadius = data.BaseRadius;
             this.IsDisabled = data.IsDisabled != 0;
             this.IsActive = data.IsActive != 0;
+            this.GroundTypeId = string.Empty;
+            if ((long)data.GroundEffectDatPtr > 0x10000 &&
+                reader.TryReadMemory<IntPtr>(data.GroundEffectDatPtr, out var rowPtr) &&
+                (long)rowPtr > 0x10000)
+            {
+                try
+                {
+                    this.GroundTypeId = Core.GgpkStringCache.AddOrGetExisting(rowPtr, key =>
+                    {
+                        if (reader.TryReadMemory<IntPtr>(key, out var sPtr) && (long)sPtr > 0x10000)
+                        {
+                            return reader.ReadUnicodeString(sPtr);
+                        }
+
+                        return string.Empty;
+                    });
+                }
+                catch
+                {
+                    // Transient dat pointer.
+                }
+            }
         }
     }
 }

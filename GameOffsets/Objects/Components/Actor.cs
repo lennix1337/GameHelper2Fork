@@ -9,6 +9,7 @@ namespace GameOffsets.Objects.Components
     {
         [FieldOffset(0x000)] public ComponentHeader Header;
         [FieldOffset(0x250)] public IntPtr CurrentActionPtr; // verified via sub_141ec02b0 (0x141ec03cb)
+        [FieldOffset(0x2B0)] public byte ActionStateFlags; // verified via zword sub_1401b3c60 (bit 0x02 = active action)
         [FieldOffset(0x8D0)] public int AnimationId;
         [FieldOffset(0xB28)] public StdVector ActiveSkillsPtr; // ActiveSkillStructure // take and remove skill gem.
         [FieldOffset(0xB40)] public StdVector CooldownsPtr;
