@@ -91,6 +91,8 @@ namespace LootValue
         private string liveAngeGoldFee = string.Empty;
         private string liveAngeOrdersText = string.Empty;
         private double liveAngeSpreadPct;
+        private string selectedAngeItem = string.Empty;
+        private DateTime nextOwnedScanUtc = DateTime.MinValue;
         private CachedRitualOverlayPlan? cachedRitualPlan;
         private IntPtr craftCoachItemAddr;
         private bool craftCoachOpen;
@@ -468,14 +470,19 @@ namespace LootValue
                 this.DrawDiagnosticsWindow();
             }
 
-            if (this.Settings.HideWhenGameInBackground && !Core.Process.Foreground)
+            var hasInteractiveWindow = this.isAlvaExchangeOpen ||
+                                       this.showAlvaArbitrageWindow ||
+                                       this.craftCoachOpen ||
+                                       TradeApiPriceChecker.IsPopupOpen;
+            var gameFocused = !this.Settings.HideWhenGameInBackground || Core.Process.Foreground;
+            if (!gameFocused && !hasInteractiveWindow)
             {
                 return;
             }
 
             var drawSw = Stopwatch.StartNew();
             var now = DateTime.UtcNow;
-            if (this.Settings.ShowOverlay && this.Settings.AnchorToLootTags)
+            if (gameFocused && this.Settings.ShowOverlay && this.Settings.AnchorToLootTags)
             {
                 if (this.EnsureReflection())
                 {
@@ -488,7 +495,7 @@ namespace LootValue
                     this.DrawTagChips();
                 }
             }
-            else if (this.Settings.ShowOverlay)
+            else if (gameFocused && this.Settings.ShowOverlay)
             {
                 if (now >= this.nextRecomputeUtc)
                 {
@@ -499,20 +506,20 @@ namespace LootValue
                 this.DrawLabels();
             }
 
-            if (this.Settings.ShowOverlay && this.Settings.ShowOffScreenLootArrows)
+            if (gameFocused && this.Settings.ShowOverlay && this.Settings.ShowOffScreenLootArrows)
             {
                 this.DrawOffScreenLootArrows();
             }
 
-            if (this.Settings.ShowStashOverlay || this.Settings.ShowInventoryOverlay ||
-                this.Settings.ShowRitualOverlay || this.Settings.ShowSlotDebugInfo)
+            if (gameFocused && (this.Settings.ShowStashOverlay || this.Settings.ShowInventoryOverlay ||
+                this.Settings.ShowRitualOverlay || this.Settings.ShowSlotDebugInfo))
             {
                 this.DrawItemSlotValues();
             }
 
             if (this.Settings.ShowCurrencyExchangeOverlay || this.Settings.ShowAlvaArbitrage)
             {
-                this.DrawCurrencyExchangeValues();
+                this.DrawCurrencyExchangeValues(drawChips: gameFocused);
             }
 
             if (this.Settings.EnableTradePriceCheck && TradeApiPriceChecker.IsPopupOpen)
@@ -530,8 +537,12 @@ namespace LootValue
                 this.DrawAlvaArbitrageWindow();
             }
 
-            this.DrawRuneshapePrices();
-            this.runestones.Draw(this.Settings);
+            if (gameFocused)
+            {
+                this.DrawRuneshapePrices();
+                this.runestones.Draw(this.Settings);
+            }
+
             drawSw.Stop();
             this.lastDrawMs = drawSw.Elapsed.TotalMilliseconds;
             if (this.lastDrawMs > this.peakDrawMs)
@@ -889,7 +900,7 @@ namespace LootValue
         }
 
         /// <summary>Draws cached owned-stack values in the Currency Exchange item browser.</summary>
-        private void DrawCurrencyExchangeValues()
+        private void DrawCurrencyExchangeValues(bool drawChips)
         {
             if (!this.EnsureReflection()) return;
 
@@ -900,7 +911,7 @@ namespace LootValue
                 this.ScanCurrencyExchange();
             }
 
-            if (this.cachedExchangeLabels.Count == 0) return;
+            if (!drawChips || this.cachedExchangeLabels.Count == 0) return;
             var foreground = ImGui.GetBackgroundDrawList();
             var font = ImGui.GetFont();
             var baseSize = ImGui.GetFontSize();
@@ -966,10 +977,67 @@ namespace LootValue
             return false;
         }
 
+        private void ScanOwnedAngeStacksHidden(IntPtr angeWindow)
+        {
+            var now = DateTime.UtcNow;
+            if (now < this.nextOwnedScanUtc && this.ownedAlvaStacks.Count > 0)
+            {
+                return;
+            }
+
+            this.nextOwnedScanUtc = now.AddMilliseconds(1500);
+            var pickerRoot = this.ResolveUiPath(angeWindow, CurrencyExchangePickerSubPath);
+            if (pickerRoot == IntPtr.Zero || !this.TryGetChildren(pickerRoot, requireVisible: false, out var rootKids) || rootKids.Length <= 1)
+            {
+                return;
+            }
+
+            if (!this.TryGetChildren(rootKids[1], requireVisible: false, out var cats))
+            {
+                return;
+            }
+
+            var hadOwnedBefore = this.ownedAlvaStacks.Count > 0;
+            this.ownedAlvaStacks.Clear();
+            foreach (var cat in cats)
+            {
+                if (!this.TryGetChildren(cat, requireVisible: false, out var groups)) continue;
+                foreach (var grp in groups)
+                {
+                    if (!this.TryGetChildren(grp, requireVisible: false, out var rows)) continue;
+                    for (var r = 1; r < rows.Length; r++)
+                    {
+                        if (!this.TryGetChildren(rows[r], requireVisible: false, out var rc) || rc.Length <= 1) continue;
+                        if (!this.TryGetChildren(rc[1], requireVisible: false, out var ic) || ic.Length == 0) continue;
+
+                        var name = this.ReadUiElementText(rc[0]).Split('\n')[0].Trim();
+                        var amountText = this.ReadUiElementText(ic[0]);
+                        if (name.Length >= 2 && TryParseOwnedAmount(amountText, out var amount) && amount > 0)
+                        {
+                            this.ownedAlvaStacks[name] = amount;
+                        }
+                    }
+                }
+            }
+
+            if (!hadOwnedBefore && this.ownedAlvaStacks.Count > 0)
+            {
+                var (scoutDivChaos, scoutExChaos) = PoeNinjaPriceFetcher.GetCurrencyRates();
+                CurrencyArbitrageEngine.RefreshIfNeeded(
+                    this.ResolveLeague(),
+                    PoeNinjaPriceFetcher.GetFlatPricesChaosSnapshot(),
+                    scoutDivChaos,
+                    scoutExChaos,
+                    this.ownedAlvaStacks,
+                    this.Settings.ArbitrageMinVolumeDiv,
+                    this.Settings.ArbitrageMinSpreadPct,
+                    force: true);
+            }
+        }
+
         private void ScanCurrencyExchange()
         {
             this.cachedExchangeLabels.Clear();
-            this.ownedAlvaStacks.Clear();
             this.liveAngeMarketRatio = string.Empty;
             this.liveAngeOrderRatio = string.Empty;
             this.liveAngeGoldFee = string.Empty;
@@ -977,7 +1045,20 @@ namespace LootValue
             this.liveAngeSpreadPct = 0;
 
             var angeWindow = this.ResolveAngeWindowAddress(Core.States.InGameStateObject.GameUi.Address);
-            if (angeWindow == IntPtr.Zero || !this.TryReadUi(angeWindow, out var winOff) || !UiElementBaseFuncs.IsVisibleChecker(winOff.Flags))
+            if (angeWindow == IntPtr.Zero)
+            {
+                this.isAlvaExchangeOpen = false;
+                return;
+            }
+
+            // Always read owned stacks from [125][21][6][1] even when the picker popup is closed!
+            var isWinVisible = this.TryReadUi(angeWindow, out var winOff) && UiElementBaseFuncs.IsVisibleChecker(winOff.Flags);
+            if (isWinVisible || this.showAlvaArbitrageWindow)
+            {
+                this.ScanOwnedAngeStacksHidden(angeWindow);
+            }
+
+            if (!isWinVisible)
             {
                 this.isAlvaExchangeOpen = false;
                 return;
@@ -1939,13 +2020,42 @@ namespace LootValue
                 this.Settings.ArbitrageMinSpreadPct);
 
             var open = this.showAlvaArbitrageWindow || this.isAlvaExchangeOpen;
-            ImGui.SetNextWindowSize(new Vector2(960f, 440f), ImGuiCond.FirstUseEver);
-            ImGui.SetNextWindowBgAlpha(0.94f);
-            if (!ImGui.Begin("Ange Trading Terminal (GOD Mode)##LootValueAlvaArb", ref open))
+            var winArea = Core.Process.WindowArea;
+            ImGui.SetNextWindowPos(new Vector2(Math.Max(20f, winArea.Width - 760f), 80f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowSize(new Vector2(740f, 520f), ImGuiCond.FirstUseEver);
+            ImGui.SetNextWindowBgAlpha(0.95f);
+            const ImGuiWindowFlags winFlags = ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing;
+            if (!ImGui.Begin("Ange Trading Terminal##LootValueAlvaArb", ref open, winFlags))
             {
                 ImGui.End();
                 this.showAlvaArbitrageWindow = false;
                 return;
+            }
+
+            var snap = CurrencyArbitrageEngine.LatestSnapshot;
+            var exPerDiv = snap != null && snap.NinjaExPerDiv > 0
+                ? snap.NinjaExPerDiv
+                : Math.Max(1.0, PoeNinjaPriceFetcher.DivineToExaltedRate);
+
+            var ownedDiv = this.ownedAlvaStacks.TryGetValue("Divine Orb", out var dQty) ? dQty : 0;
+            var ownedEx = this.ownedAlvaStacks.TryGetValue("Exalted Orb", out var eQty) ? eQty : 0;
+            var ownedChaos = this.ownedAlvaStacks.TryGetValue("Chaos Orb", out var cQty) ? cQty : 0;
+
+            if (this.ownedAlvaStacks.Count > 0)
+            {
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.9f, 1f), $"Carteira: {ownedDiv} Div  |  {ownedEx} Ex  |  {ownedChaos} Chaos  ({this.ownedAlvaStacks.Count} itens)");
+                if (ownedEx >= 10)
+                {
+                    ImGui.SameLine();
+                    if (ImGui.SmallButton($"Usar meus Ex ({ownedEx})##UseMyEx"))
+                    {
+                        this.Settings.ArbitrageBudgetEx = ownedEx;
+                    }
+                }
+            }
+            else
+            {
+                ImGui.TextDisabled("Abrindo leitura da carteira da Ange...");
             }
 
             if (this.isAlvaExchangeOpen && (!string.IsNullOrEmpty(this.liveAngeMarketRatio) || !string.IsNullOrEmpty(this.liveAngeGoldFee)))
@@ -1958,23 +2068,13 @@ namespace LootValue
                     : new Vector4(0.35f, 0.9f, 1f, 1f);
                 ImGui.TextColored(
                     liveColor,
-                    $"LIVE ANGE | Market: {this.liveAngeMarketRatio} | Your Order: {this.liveAngeOrderRatio}{spreadStr} | Gold Fee: {this.liveAngeGoldFee} | Slots: {this.liveAngeOrdersText}");
+                    $"Ange Ao Vivo | Mercado: {this.liveAngeMarketRatio} | Sua Ordem: {this.liveAngeOrderRatio}{spreadStr} | Gold: {this.liveAngeGoldFee} | Slots: {this.liveAngeOrdersText}");
             }
 
-            var snap = CurrencyArbitrageEngine.LatestSnapshot;
-            var exPerDiv = snap != null && snap.NinjaExPerDiv > 0
-                ? snap.NinjaExPerDiv
-                : Math.Max(1.0, PoeNinjaPriceFetcher.DivineToExaltedRate);
             if (snap != null && snap.NinjaExPerDiv > 0)
             {
                 var exPerChaos = snap.NinjaChaosPerDiv > 0 ? snap.NinjaExPerDiv / snap.NinjaChaosPerDiv : 0;
-                ImGui.TextColored(
-                    new Vector4(1f, 0.85f, 0.35f, 1f),
-                    $"1 Div = {snap.NinjaExPerDiv:0.#} ex | 1 Div = {snap.NinjaChaosPerDiv:0.#} c | 1 c = {exPerChaos:0.##} ex | {snap.League}");
-            }
-            else
-            {
-                ImGui.TextDisabled("Scanning poe.ninja exchange orderbooks...");
+                ImGui.TextDisabled($"Taxas ({snap.League}): 1 Div = {snap.NinjaExPerDiv:0.#} ex | 1 Div = {snap.NinjaChaosPerDiv:0.#} c | 1 c = {exPerChaos:0.##} ex");
             }
 
             if (DateTime.UtcNow < this.copiedToastUntilUtc && !string.IsNullOrEmpty(this.copiedToastText))
@@ -1986,17 +2086,11 @@ namespace LootValue
             ImGui.SetNextItemWidth(100f);
             ImGui.DragFloat("Budget (ex)", ref this.Settings.ArbitrageBudgetEx, 25f, 10f, 50000f, "%.0f");
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(90f);
-            ImGui.SliderFloat("Min Vol", ref this.Settings.ArbitrageMinVolumeDiv, 1f, 200f, "%.0f d");
+            ImGui.Checkbox("Caber no Budget", ref this.arbitrageAffordableOnly);
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(90f);
-            ImGui.SliderFloat("Min Spread", ref this.Settings.ArbitrageMinSpreadPct, 1f, 30f, "%.1f%%");
+            ImGui.Checkbox("Só meus itens", ref this.arbitrageOwnedOnly);
             ImGui.SameLine();
-            ImGui.Checkbox("Owned Only", ref this.arbitrageOwnedOnly);
-            ImGui.SameLine();
-            ImGui.Checkbox("Fit Budget", ref this.arbitrageAffordableOnly);
-            ImGui.SameLine();
-            if (ImGui.Button(CurrencyArbitrageEngine.IsScanning ? "Scanning..." : "Refresh Now##LvArbRefresh"))
+            if (ImGui.Button(CurrencyArbitrageEngine.IsScanning ? "Atualizando..." : "Atualizar##LvArbRefresh"))
             {
                 CurrencyArbitrageEngine.RefreshIfNeeded(
                     this.ResolveLeague(),
@@ -2018,26 +2112,26 @@ namespace LootValue
             ImGui.Separator();
             if (ImGui.BeginTabBar("AlvaTradingTabs"))
             {
+                if (ImGui.BeginTabItem($"Flips (Passivo)##TabMaker"))
+                {
+                    this.DrawAlvaOppTable(snap?.MarketMakingOpportunities, budgetEx, isMaker: true);
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem($"Meu Estoque ({snap?.SellOptimizerItems.Count ?? this.ownedAlvaStacks.Count})##TabSell"))
+                {
+                    this.DrawAlvaSellOptimizerTab(snap, exPerDiv);
+                    ImGui.EndTabItem();
+                }
+
                 if (ImGui.BeginTabItem($"Triangular ({snap?.TriangularOpportunities.Count ?? 0})##TabTri"))
                 {
                     this.DrawAlvaOppTable(snap?.TriangularOpportunities, budgetEx, isMaker: false);
                     ImGui.EndTabItem();
                 }
 
-                if (ImGui.BeginTabItem($"Market Making ({snap?.MarketMakingOpportunities.Count ?? 0})##TabMaker"))
-                {
-                    this.DrawAlvaOppTable(snap?.MarketMakingOpportunities, budgetEx, isMaker: true);
-                    ImGui.EndTabItem();
-                }
-
-                if (ImGui.BeginTabItem($"Sell Optimizer ({snap?.SellOptimizerItems.Count ?? 0})##TabSell"))
-                {
-                    this.DrawAlvaSellOptimizerTab(snap, exPerDiv);
-                    ImGui.EndTabItem();
-                }
-
                 var ledgerSummary = this.flipLedger.GetSummary(exPerDiv);
-                if (ImGui.BeginTabItem($"Flip Ledger ({ledgerSummary.ActiveCount} active)##TabLedger"))
+                if (ImGui.BeginTabItem($"Minhas Ordens ({ledgerSummary.ActiveCount})##TabLedger"))
                 {
                     this.DrawAlvaFlipLedgerTab(snap, ledgerSummary, exPerDiv);
                     ImGui.EndTabItem();
@@ -2057,73 +2151,111 @@ namespace LootValue
         {
             if (opps == null || opps.Count == 0)
             {
-                ImGui.TextDisabled("No same-source opportunities matching current filters.");
+                ImGui.TextDisabled(isMaker ? "Carregando oportunidades..." : "Sem spread triangular real agora (mercado alinhado).");
                 return;
             }
 
+            var filtered = new List<ArbitrageOpportunity>();
+            foreach (var o in opps)
+            {
+                if (this.arbitrageOwnedOnly && o.OwnedQty <= 0) continue;
+                if (this.arbitrageAffordableOnly && o.UnitPriceEx > budgetEx) continue;
+                filtered.Add(o);
+            }
+
+            if (filtered.Count == 0)
+            {
+                ImGui.TextDisabled("Nenhum item cabe no Budget atual. Aumente o Budget ou desmarque 'Caber no Budget'.");
+                return;
+            }
+
+            var selected = filtered.FirstOrDefault(o => string.Equals(o.ItemName, this.selectedAngeItem, StringComparison.OrdinalIgnoreCase)) ?? filtered[0];
+            var selTm = CurrencyArbitrageEngine.ComputeTradeMetrics(selected.UnitPriceEx, selected.SpreadPct, budgetEx);
+
+            // Prominent guided step-by-step Action Card
+            ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.08f, 0.16f, 0.12f, 0.9f));
+            if (ImGui.BeginChild("AngeActionCard", new Vector2(0, 96f), ImGuiChildFlags.Borders))
+            {
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.45f, 1f), $"COMO FAZER AGORA: {selected.ItemName}  ({selTm.Qty}x  |  Lucro est: +{selTm.EstProfitEx:0.#} ex  |  {selTm.ExPer1kGold:0.#} ex/1k Gold)");
+                ImGui.Text($"1. Clique em Copiar e cole (Ctrl+V) em 'I Want' na Ange.");
+                ImGui.SameLine();
+                if (ImGui.SmallButton($"Copiar '{selected.ItemName}'##CardCopy"))
+                {
+                    this.CopyToClipboardWithToast(selected.ItemName);
+                }
+
+                if (isMaker)
+                {
+                    ImGui.Text($"2. Coloque ordem de COMPRA: {selTm.Qty}x por {selected.MakerBidEx:0.#} ex cada (Total: {selTm.TotalCostEx:0.#} ex)");
+                    ImGui.Text($"3. Quando cair, coloque VENDA: {selTm.Qty}x por {selected.MakerAskEx:0.#} ex cada.");
+                }
+                else
+                {
+                    ImGui.Text($"2. Rota: {selected.Strategy} (spread {selected.SpreadPct:0.0}%) — Total: {selTm.TotalCostEx:0.#} ex");
+                }
+
+                ImGui.SameLine();
+                if (ImGui.SmallButton("+ Acompanhar Ordem##CardTrack"))
+                {
+                    this.flipLedger.AddTrade(selected.ItemName, selTm.Qty, selTm.TotalCostEx, selTm.TotalCostEx + selTm.EstProfitEx, selected.Strategy);
+                    this.copiedToastText = $"Salvo em Minhas Ordens: {selTm.Qty}x {selected.ItemName}";
+                    this.copiedToastUntilUtc = DateTime.UtcNow.AddSeconds(2.5);
+                }
+            }
+
+            ImGui.EndChild();
+            ImGui.PopStyleColor();
+
+            ImGui.TextDisabled("Clique em uma linha para selecionar e copiar o nome:");
             const ImGuiTableFlags flags = ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp;
-            if (!ImGui.BeginTable(isMaker ? "MakerTable" : "TriTable", 8, flags))
+            if (!ImGui.BeginTable(isMaker ? "MakerTable" : "TriTable", 7, flags))
             {
                 return;
             }
 
             ImGui.TableSetupColumn("Item");
-            ImGui.TableSetupColumn(isMaker ? "Maker Bid -> Ask" : "Route");
-            ImGui.TableSetupColumn("Unit (ex)");
-            ImGui.TableSetupColumn("Qty");
-            ImGui.TableSetupColumn("Profit");
+            ImGui.TableSetupColumn(isMaker ? "Comprar (ex)" : "Rota");
+            ImGui.TableSetupColumn(isMaker ? "Vender (ex)" : "Spread");
+            ImGui.TableSetupColumn("Qtd");
+            ImGui.TableSetupColumn("Lucro");
             ImGui.TableSetupColumn("Ex/1k Gold");
             ImGui.TableSetupColumn("Vol / 7d");
-            ImGui.TableSetupColumn("Actions");
             ImGui.TableHeadersRow();
 
-            foreach (var o in opps)
+            foreach (var o in filtered)
             {
-                if (this.arbitrageOwnedOnly && o.OwnedQty <= 0) continue;
-                if (this.arbitrageAffordableOnly && o.UnitPriceEx > budgetEx) continue;
-
                 var tm = CurrencyArbitrageEngine.ComputeTradeMetrics(o.UnitPriceEx, o.SpreadPct, budgetEx);
-                var rowColor = o.OwnedQty > 0
-                    ? new Vector4(0.35f, 1f, 1f, 1f)
-                    : tm.ExPer1kGold >= 40.0
-                        ? new Vector4(0.35f, 1f, 0.45f, 1f)
-                        : new Vector4(1f, 0.88f, 0.35f, 1f);
+                var isSelected = string.Equals(o.ItemName, selected.ItemName, StringComparison.OrdinalIgnoreCase);
+                var rowColor = isSelected
+                    ? new Vector4(0.3f, 1f, 0.3f, 1f)
+                    : o.OwnedQty > 0
+                        ? new Vector4(0.35f, 1f, 1f, 1f)
+                        : tm.ExPer1kGold >= 40.0
+                            ? new Vector4(0.45f, 1f, 0.55f, 1f)
+                            : new Vector4(1f, 0.88f, 0.35f, 1f);
 
                 ImGui.TableNextRow();
                 ImGui.TableNextColumn();
-                ImGui.TextColored(rowColor, o.ItemName);
-
-                ImGui.TableNextColumn();
-                ImGui.TextUnformatted(isMaker ? $"{o.MakerBidEx:0.#} -> {o.MakerAskEx:0.#} ex" : $"{o.Strategy} ({o.SpreadPct:0.0}%)");
-
-                ImGui.TableNextColumn();
-                ImGui.TextUnformatted($"{o.UnitPriceEx:0.#}");
-
-                ImGui.TableNextColumn();
-                ImGui.TextUnformatted($"{tm.Qty}x");
-
-                ImGui.TableNextColumn();
-                ImGui.TextColored(new Vector4(0.4f, 1f, 0.5f, 1f), $"+{tm.EstProfitEx:0.#} ex");
-
-                ImGui.TableNextColumn();
-                ImGui.TextColored(rowColor, $"{tm.ExPer1kGold:0.#}");
-
-                ImGui.TableNextColumn();
-                ImGui.TextUnformatted($"{o.VolumeDiv:0}d | {o.Trend7dPct:+0;-0;0}%");
-
-                ImGui.TableNextColumn();
-                if (ImGui.SmallButton($"Copy##cp_{(isMaker ? "m" : "t")}_{o.ItemName}"))
+                ImGui.PushStyleColor(ImGuiCol.Text, rowColor);
+                if (ImGui.Selectable($"{o.ItemName}##row_{o.ItemName}", isSelected, ImGuiSelectableFlags.SpanAllColumns))
                 {
+                    this.selectedAngeItem = o.ItemName;
                     this.CopyToClipboardWithToast(o.ItemName);
                 }
 
-                ImGui.SameLine();
-                if (ImGui.SmallButton($"+Track##tr_{(isMaker ? "m" : "t")}_{o.ItemName}"))
-                {
-                    this.flipLedger.AddTrade(o.ItemName, tm.Qty, tm.TotalCostEx, tm.TotalCostEx + tm.EstProfitEx, o.Strategy);
-                    this.copiedToastText = $"Tracked {tm.Qty}x {o.ItemName}";
-                    this.copiedToastUntilUtc = DateTime.UtcNow.AddSeconds(2.0);
-                }
+                ImGui.PopStyleColor();
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(isMaker ? $"{o.MakerBidEx:0.#}" : o.Strategy);
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted(isMaker ? $"{o.MakerAskEx:0.#}" : $"{o.SpreadPct:0.0}%");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{tm.Qty}x");
+                ImGui.TableNextColumn();
+                ImGui.TextColored(new Vector4(0.4f, 1f, 0.5f, 1f), $"+{tm.EstProfitEx:0.#} ex");
+                ImGui.TableNextColumn();
+                ImGui.TextColored(rowColor, $"{tm.ExPer1kGold:0.#}");
+                ImGui.TableNextColumn();
+                ImGui.TextUnformatted($"{o.VolumeDiv:0}d | {o.Trend7dPct:+0;-0;0}%");
             }
 
             ImGui.EndTable();
@@ -2133,12 +2265,20 @@ namespace LootValue
         {
             if (snap == null || snap.SellOptimizerItems.Count == 0)
             {
-                ImGui.TextDisabled("Open Ange Currency Exchange item picker so owned stacks are scanned.");
+                if (this.ownedAlvaStacks.Count > 0)
+                {
+                    ImGui.TextDisabled($"Leu {this.ownedAlvaStacks.Count} itens! Clique em 'Atualizar' para calcular preços de venda.");
+                }
+                else
+                {
+                    ImGui.TextDisabled("Fale com a Ange para ler automaticamente o seu estoque.");
+                }
+
                 return;
             }
 
             var totalOwnedEx = snap.SellOptimizerItems.Sum(i => i.OwnedValueEx);
-            ImGui.TextColored(new Vector4(0.35f, 1f, 0.55f, 1f), $"Owned Total: {totalOwnedEx:0.#} ex ({totalOwnedEx / exPerDiv:0.00} div)");
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.55f, 1f), $"Estoque Total: {totalOwnedEx:0.#} ex ({totalOwnedEx / exPerDiv:0.00} div)");
             ImGui.Separator();
 
             if (!ImGui.BeginTable("SellOptTable", 6, ImGuiTableFlags.Borders | ImGuiTableFlags.RowBg | ImGuiTableFlags.ScrollY | ImGuiTableFlags.SizingStretchProp))
@@ -2147,11 +2287,11 @@ namespace LootValue
             }
 
             ImGui.TableSetupColumn("Item");
-            ImGui.TableSetupColumn("Owned");
-            ImGui.TableSetupColumn("Value (ex)");
-            ImGui.TableSetupColumn("Best Currency");
-            ImGui.TableSetupColumn("7d Trend");
-            ImGui.TableSetupColumn("Copy");
+            ImGui.TableSetupColumn("Qtd");
+            ImGui.TableSetupColumn("Valor (ex)");
+            ImGui.TableSetupColumn("Melhor Moeda");
+            ImGui.TableSetupColumn("Tend. 7d");
+            ImGui.TableSetupColumn("Copiar");
             ImGui.TableHeadersRow();
 
             foreach (var o in snap.SellOptimizerItems)
@@ -2166,11 +2306,11 @@ namespace LootValue
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted($"{o.OwnedValueEx:0.#}");
                 ImGui.TableNextColumn();
-                ImGui.TextColored(col, isHot ? $"SELL NOW ({o.BestSellCurrency})" : o.BestSellCurrency);
+                ImGui.TextColored(col, isHot ? $"VENDER EM ALTA ({o.BestSellCurrency})" : o.BestSellCurrency);
                 ImGui.TableNextColumn();
                 ImGui.TextUnformatted($"{o.Trend7dPct:+0.0;-0.0;0}%");
                 ImGui.TableNextColumn();
-                if (ImGui.SmallButton($"Copy##cp_s_{o.ItemName}"))
+                if (ImGui.SmallButton($"Copiar##cp_s_{o.ItemName}"))
                 {
                     this.CopyToClipboardWithToast(o.ItemName);
                 }
