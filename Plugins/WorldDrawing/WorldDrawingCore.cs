@@ -42,6 +42,8 @@ namespace WorldDrawing
         private readonly HashSet<uint> seenIds = new();
         private readonly List<uint> staleScratch = new();
         private readonly CombatTacticalHud tacticalHud = new();
+        private readonly ClassTacticalOverlay classOverlay = new();
+        private readonly PinnacleBossCoach pinnacleCoach = new();
         private ConquerorsSiegeOverlay? conquerorsOverlay;
         private bool mapPreloadScanned;
         private string mapPreloadBanner = string.Empty;
@@ -71,6 +73,8 @@ namespace WorldDrawing
             ImGui.Checkbox("Show Combo WeakAura pill under character", ref this.Settings.ShowComboWeakAura);
             ImGui.Checkbox("Show exact GroundEffect hitboxes (zword radius)", ref this.Settings.ShowGroundEffectHitboxes);
             ImGui.Checkbox("Show Post-Death Loot Shield countdown rings", ref this.Settings.ShowPostDeathLootShield);
+            ImGui.Checkbox("Show Class Tactical HUD (Shadow Stealth / Duelist Stance & Squire)", ref this.Settings.ShowClassTacticalHud);
+            ImGui.Checkbox("Show Pinnacle & Warlord Boss Script Coach", ref this.Settings.ShowPinnacleBossCoach);
             ImGui.Separator();
             ImGui.Checkbox("Conquerors 1.0 War-Table HUD (Army Power + Commanders)", ref this.Settings.EnableConquerorsGuard);
             if (this.Settings.EnableConquerorsGuard)
@@ -664,6 +668,16 @@ namespace WorldDrawing
                 this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags, this.Settings.ShowBossBuildupBars, this.Settings.ShowBossResists, this.Settings.ShowComboWeakAura);
             }
 
+            if (this.Settings.ShowClassTacticalHud)
+            {
+                this.classOverlay.Draw(draw, area, world, playerGrid, playerScreen, pulse);
+            }
+
+            if (this.Settings.ShowPinnacleBossCoach)
+            {
+                this.pinnacleCoach.Draw(draw, area, pulse);
+            }
+
             sw.Stop();
             this.lastDrawMs = sw.Elapsed.TotalMilliseconds;
             if (this.lastDrawMs > this.peakDrawMs)
@@ -980,6 +994,7 @@ namespace WorldDrawing
             this.mapPreloadBannerUntilMs = 0;
             this.conquerorsOverlay?.OnAreaChanged();
             this.tacticalHud.Reset();
+            this.pinnacleCoach.Reset();
             CombatThreatClassifier.UpdateSafeDodgeTelemetry(default);
         }
     }

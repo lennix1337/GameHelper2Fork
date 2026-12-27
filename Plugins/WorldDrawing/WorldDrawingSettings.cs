@@ -113,6 +113,16 @@ namespace WorldDrawing
         public bool ShowPostDeathLootShield = true;
 
         /// <summary>
+        ///     Show Shadow Stealth/Ambush window and Duelist Blood/Sand Stance + Squire HP tactical HUD.
+        /// </summary>
+        public bool ShowClassTacticalHud = true;
+
+        /// <summary>
+        ///     Show Pinnacle &amp; Warlord Boss Phase/Mechanic Script Coach banner (Xesht, Bodach, Aberration, Tangmazu, Kulemak, Arbiter, Zarokh, Trialmaster, Sevira).
+        /// </summary>
+        public bool ShowPinnacleBossCoach = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

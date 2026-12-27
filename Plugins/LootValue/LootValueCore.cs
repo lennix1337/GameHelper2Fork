@@ -113,6 +113,11 @@ namespace LootValue
         private ReforgingBenchAdvice? cachedReforgeAdvice;
         private ReforgingBenchAdvice? hoveredReforgeAdvice;
         private IntPtr lastHoveredReforgeAddr;
+        private readonly JewelSocketOptimizer jewelOptimizer = new();
+        private IntPtr lastHoveredJewelAddr;
+        private JewelHoverAdvice? hoveredJewelAdvice;
+        private DateTime nextMerchantScanUtc = DateTime.MinValue;
+        private MerchantRadarReport? cachedMerchantReport;
         private string liveAngeMarketRatio = string.Empty;
         private string liveAngeOrderRatio = string.Empty;
         private string liveAngeGoldFee = string.Empty;
@@ -328,6 +333,8 @@ namespace LootValue
             ImGui.Checkbox("Varric's Reforging Bench Guard (Forgemarks + Bloodvials)", ref this.Settings.ShowReforgingBenchGuard);
             ImGui.Checkbox("Map Power & T16 Corruption Verdicts (Waystones)", ref this.Settings.ShowMapPowerAndT16Verdict);
             ImGui.Checkbox("Hilda Master Board / Grand Expedition EV Optimizer", ref this.Settings.ShowHildaBoardAdvisor);
+            ImGui.Checkbox("63-Notable Jewel Socket & Time-Lost Optimizer", ref this.Settings.ShowJewelSocketOptimizer);
+            ImGui.Checkbox("Async Merchant Tab Undercut & Sniper Radar", ref this.Settings.ShowMerchantTabRadar);
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
@@ -644,6 +651,15 @@ namespace LootValue
                 if (reforgeToDraw != null)
                 {
                     this.DrawReforgingGuardOverlay(reforgeToDraw);
+                }
+            }
+
+            if (this.Settings.ShowJewelSocketOptimizer)
+            {
+                this.jewelOptimizer.DrawPassiveTreeOverlay();
+                if (gameFocused && this.hoveredJewelAdvice != null && !this.isReforgeOpen)
+                {
+                    JewelSocketOptimizer.DrawHoverCard(this.hoveredJewelAdvice);
                 }
             }
 
@@ -2120,12 +2136,66 @@ namespace LootValue
                     }
                 }
             }
+
+            if (this.Settings.ShowJewelSocketOptimizer)
+            {
+                var jAddr = GetHoveredSlotItemAddress(this.cachedLeftSlots, leftScroll);
+                if (jAddr == IntPtr.Zero) jAddr = GetHoveredSlotItemAddress(this.cachedRightSlots, rightScroll);
+                if (jAddr == IntPtr.Zero) jAddr = GetHoveredSlotItemAddress(this.cachedRitualSlots, ritualScroll);
+                if (jAddr != this.lastHoveredJewelAddr)
+                {
+                    this.lastHoveredJewelAddr = jAddr;
+                    if (jAddr != IntPtr.Zero)
+                    {
+                        var jItem = ReadFreshItem(jAddr);
+                        this.hoveredJewelAdvice = jItem != null ? this.jewelOptimizer.AnalyzeJewel(jItem) : null;
+                    }
+                    else
+                    {
+                        this.hoveredJewelAdvice = null;
+                    }
+                }
+            }
+
             this.DrawItemSlots(this.cachedLeftSlots, this.Settings.ShowStashOverlay, hidePrices, leftScroll, pulseSteals: true);
             this.DrawItemSlots(this.cachedRightSlots, this.Settings.ShowInventoryOverlay, hidePrices, rightScroll, pulseSteals: false);
             this.DrawItemSlots(this.cachedRitualSlots, this.Settings.ShowRitualOverlay, hidePrices, ritualScroll, pulseSteals: false);
             if (leftAddress != IntPtr.Zero && this.Settings.ShowStashOverlay)
             {
                 this.DrawPanelTotal(this.cachedLeftSlots, gameUi.LeftPanel.Position, gameUi.LeftPanel.Size, "Stash");
+                if (this.Settings.ShowMerchantTabRadar)
+                {
+                    var mNow = DateTime.UtcNow;
+                    if (mNow >= this.nextMerchantScanUtc)
+                    {
+                        this.nextMerchantScanUtc = mNow.AddMilliseconds(750);
+                        var texts = new List<string>();
+                        this.CollectUltimatumModTexts(leftAddress, 0, texts);
+                        var valued = new List<(string Label, double ValueEx)>(this.cachedLeftSlots.Count);
+                        foreach (var sl in this.cachedLeftSlots)
+                        {
+                            if (sl.ValueEx <= 0) continue;
+                            var label = !string.IsNullOrEmpty(sl.ValueText) ? sl.ValueText : "Item";
+                            if (sl.ItemAddress != IntPtr.Zero)
+                            {
+                                var it = ReadFreshItem(sl.ItemAddress);
+                                if (it != null && it.TryGetComponent<Base>(out var b) && !string.IsNullOrWhiteSpace(b.BaseItemName))
+                                {
+                                    label = b.BaseItemName;
+                                }
+                            }
+
+                            valued.Add((label, sl.ValueEx));
+                        }
+
+                        this.cachedMerchantReport = MerchantTabRadar.AnalyzeTab(texts, valued);
+                    }
+
+                    if (this.cachedMerchantReport != null)
+                    {
+                        MerchantTabRadar.DrawBar(this.cachedMerchantReport, gameUi.LeftPanel.Position, gameUi.LeftPanel.Size);
+                    }
+                }
             }
 
             if (rightAddress != IntPtr.Zero && this.Settings.ShowInventoryOverlay)

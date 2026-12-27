@@ -66,6 +66,12 @@ namespace LootValue
         /// <summary>Show the Hilda Master Board / Grand Expedition EV optimizer when open.</summary>
         public bool ShowHildaBoardAdvisor = true;
 
+        /// <summary>Highlight Top 3 highest-density jewel sockets on the open passive skill tree and show jewel hover tips.</summary>
+        public bool ShowJewelSocketOptimizer = true;
+
+        /// <summary>Scan open Stash/Merchant tabs for sniper/underpriced risks, stale overpriced items, and top sellable picks.</summary>
+        public bool ShowMerchantTabRadar = true;
+
         /// <summary>Highlight valuable Expedition Logbooks (boss / faction / juice score) on ground and in stash.</summary>
         public bool HighlightGoodLogbooks = true;
 
