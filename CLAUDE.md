@@ -88,3 +88,45 @@ For PoE2 struct offsets verified via static RE (`DiesAfterTime`, `Actor.CurrentA
 - `AutoHotKeyTrigger`'s `DynamicCondition` keeps `AllowNewToEvaluateAnyType = false` so imported profile JSONs cannot instantiate arbitrary .NET types.
 - `GameOverlay.sln` builds 16 plugins: `Atlas2`, `AutoHotKeyTrigger`, `CampaignGuide`, `ExpeditionPlanner`, `HealthBars`, `KillCounter`, `LootValue`, `PickupHelper`, `PlayerBuffBar`, `PreloadAlert`, `QuickStash`, `Radar`, `RitualWispAlert`, `SekhemaHelper`, `TradeAlerts` (whose read-only MV3 browser extension is staged under `Plugins\TradeAlerts\Extension\`), and `WorldDrawing`. Only `SamplePluginTemplate` is excluded from the main solution.
 - Read-only helper rules: `KillCounter`, `ExpeditionPlanner`, `CampaignGuide`, and `TradeAlerts` (alert-only WebSocket bridge on `127.0.0.1:12345-12349`, no cookies or clicks) never write game memory, patch GGPK files, or automate input.
+
+## PoE2 1.0 Rules, Orbs, Hotkeys & Pitfalls
+
+### Reserved Hotkeys (NEVER collide!)
+- **`F1`**: PoE2 native performance graphs.
+- **`F3`**: **Bulk Waystone/Tablet Roller** (Start/Stop).
+- **`F4`**: `QuickStash` dump / `ExpeditionPlanner` auto-placer.
+- **`F5`**: **RESERVED FOR `/hideout` (Awakened PoE/macros/user habit) — NEVER bind automation to `F5`!** *(Note: `PickupHelper.PickupHoldKey` defaults to `VK.F5` upstream; do not reuse `F5` for new features.)*
+- **`F6`**: `LootValue` Auto-Vendor / Disenchant.
+- **`F7` / `F8`**: `LootValue` Craft Coach.
+- **`F9`**: `LootValue` Ange Auto-Trader / Core `DisableAllRenderingKey`.
+- **`F10`**: `WorldDrawing` Combat Hit-Lab / Core `ElementFinderHotKey` / `AutoHotKeyTrigger.DumpStatusEffectOnMe`.
+- **`F11`**: `AutoHotKeyTrigger` AutoQuit.
+- **`F12`**: Core MainMenu.
+- **`ESC`**: Universal emergency stop for all input automation.
+
+### PoE2 1.0 Currency Orb Rules (NEVER use PoE1 rules!)
+- **NO `Orb of Scouring` and NO `Orb of Alteration`** exist in PoE2.
+- **Scroll of Wisdom**: Identifies non-Normal unidentified items (`Mods.IsIdentified == false`).
+- **Orb of Transmutation**: Normal → Magic (1 mod).
+- **Orb of Augmentation**: Magic (1 mod) → Magic (2 mods).
+- **Regal Orb**: Magic → Rare (**keeps** existing Magic mods + adds 1).
+- **Orb of Alchemy** (0.3.1+/1.0): Normal **OR Magic** → Rare (**discards** existing Magic mods and rolls **4 fresh mods**). Use `Alch` directly on Magic Waystones/Tablets to skip Augment/Regal!
+- **Exalted Orb**: Adds 1 random mod to Rare with open slot (up to 6 on Waystones/gear).
+- **Chaos Orb**: Rare-only — removes 1 random mod and adds 1 new mod.
+- **Vaal Orb**: Corrupts item unpredictably and locks it (`Base.IsCorrupted`).
+- Always batch clicks by orb type with **`Shift` held** (right-click orb ONCE, hold `Shift`, left-click matching targets; click in-place for repeated Exalts on the same slot; always release `Shift` in `finally`).
+- Always ignore `Shard`, `Greater`, and `Perfect` currency tiers during standard bulk auto-detection.
+
+### Native PoE2 1.0 Features (Do NOT duplicate)
+- Death summary screen, Omen/Whittling preview, Async Trade, Stash Tab Affinities, and Doryani/Hooded One Ctrl+Click full-inventory identify are already native in PoE2 1.0.
+- The operator plays **solo** — do not propose party features.
+
+### Memory, Focus & Automation Pitfalls
+- **Entity swap on orb apply**: Applying an orb in PoE2 can allocate a **new** `Entity` pointer (`ItemAddress`) in the same slot. Always re-resolve the live pointer via `ResolveLiveItemAddressAt(panelAddress, clientX, clientY)` after clicking instead of re-reading the stale pointer.
+- **Native item flags** (verified via `zword-offset-doctor.ps1`, 44/44 PASS):
+  - `Base.IsCorrupted` = `Base + 0xC7` bit `0x01`; `Base.IsTwiceCorrupted` = bit `0x40`. Never guess corruption from `BaseItemName` or `EnchantMods`.
+  - `Mods.IsIdentified` = `Mods + 0x90 != 0` (or `Rarity.Normal`).
+  - `Mods.IsMirrored` = `Mods + 0x264 != 0`.
+- **Foreground & focus**: Use `Core.Process.ForegroundOrOverlay` for interactive ImGui windows so clicking buttons does not flicker/hide menus. Call `Core.Process.FocusGameWindow()` (uses `AttachThreadInput` + `BringWindowToTop` + `SetForegroundWindow`) on the UI thread when starting automation, and check `Core.Process.IsGameForegroundLive()`.
+- **Ultra-Instinct Auto-Dodge**: Keep `lethalDodgeZones` strictly separate from `activeDangerZones`. Trigger auto-dodge ONLY on imminent bombs/Volatiles (`TimeLeft <= 0.65s`) and **Boss** heavy slams/cones directly on the player — never on ground effects or trash projectiles.
+- **Build safety**: Before `dotnet build -c Release`, stop ONLY the randomized GameHelper exe locking `GameOffsets.dll` (check MSBuild `locked by:` PID). **NEVER kill `PathOfExile.exe`!**

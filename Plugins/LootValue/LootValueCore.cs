@@ -2434,7 +2434,7 @@ namespace LootValue
                 else this.autoVendor.Start(this.cachedTrashSlots);
             }
 
-            if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(VK.F5, 400))
+            if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(VK.F3, 400))
             {
                 if (this.bulkRoller.IsRunning)
                 {
@@ -2483,7 +2483,7 @@ namespace LootValue
             ImGui.TextDisabled($"Vendor: {this.autoVendor.Status}");
 
             ImGui.Separator();
-            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [F5]");
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [F3]");
             var mergedOrbs = this.autoCraft.GetOrbSlotsSnapshot();
             foreach (var (k, v) in this.autoDetectedOrbs) mergedOrbs[k] = v;
             var keyCheckOrbs = new[] { "Wisdom", "Alch", "Exalt", "Chaos", "Vaal" };
@@ -2519,9 +2519,9 @@ namespace LootValue
             {
                 if (this.bulkRoller.IsRunning)
                 {
-                    if (ImGui.SmallButton("Parar (F5/ESC)##BrStop")) this.bulkRoller.Stop();
+                    if (ImGui.SmallButton("Parar (F3/ESC)##BrStop")) this.bulkRoller.Stop();
                 }
-                else if (ImGui.SmallButton("Rolar Mapas (F5)##BrStart"))
+                else if (ImGui.SmallButton("Rolar Mapas (F3)##BrStart"))
                 {
                     RefreshBulkTargets();
                     var startOrbs = this.autoCraft.GetOrbSlotsSnapshot();
