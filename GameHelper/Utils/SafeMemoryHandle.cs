@@ -471,19 +471,24 @@ namespace GameHelper.Utils
 
             internal static Queue<StdMapNode<TKey, TValue>> Rent(int initialCapacity)
             {
-                var q = workerQueue ?? new Queue<StdMapNode<TKey, TValue>>(initialCapacity);
-                q.Clear();
-                workerQueue = q;
-                return q;
+                var q = workerQueue;
+                if (q != null)
+                {
+                    workerQueue = null;
+                    q.Clear();
+                    return q;
+                }
+
+                return new Queue<StdMapNode<TKey, TValue>>(initialCapacity);
             }
 
             internal static void Release(Queue<StdMapNode<TKey, TValue>> queue)
             {
-                var tooLarge = queue.Count > MaxRetainedCount;
+                var retain = queue.Count <= MaxRetainedCount;
                 queue.Clear();
-                if (tooLarge)
+                if (retain && workerQueue == null)
                 {
-                    workerQueue = null;
+                    workerQueue = queue;
                 }
             }
         }
