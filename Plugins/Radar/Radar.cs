@@ -255,6 +255,8 @@ namespace Radar
             ImGuiHelper.ToolTip(this.PluginText.T("settings.show_player_names.tooltip", "This button will not work while Player is in the Scourge."));
             ImGui.Checkbox(this.PluginText.Label("settings.show_icon_paths", "Show Paths to Icons", "RadarShowIconPaths"), ref this.Settings.ShowEntityPaths);
             ImGuiHelper.ToolTip(this.PluginText.T("settings.show_icon_paths.tooltip", "Global on/off for entity-icon pathing. Does not affect individual icon path settings."));
+            ImGui.Checkbox("Show Native MinimapIcon Fallbacks (zword)", ref this.Settings.ShowNativeMinimapIcons);
+            ImGuiHelper.ToolTip("Displays unmapped active PoE2 MinimapIcon entities (vaults, special chests, league mechanics, shrines, side areas) without duplicating icons already drawn by Radar.");
             ImGui.DragFloat(this.PluginText.Label("settings.icon_path_thickness", "Icon Path Thickness", "RadarIconPathThickness"), ref this.Settings.IconPathThickness, 0.1f, 0.1f, 10.0f, "%.1f");
             ImGui.Checkbox(this.PluginText.Label("settings.hide_reached_paths", "Hide reached paths for current map", "RadarHideReachedPaths"), ref this.Settings.HideReachedPaths);
             ImGuiHelper.ToolTip(this.PluginText.T("settings.hide_reached_paths.tooltip", "When you get close to a path target (entity, terrain POI or tile), its path stops being drawn for the rest of the current map. Resets automatically on area change."));
@@ -1229,6 +1231,20 @@ namespace Radar
                     hasAzmeriMinimapIcon = true;
                 }
 
+                MinimapIcon? nativeMmIcon = null;
+                var hasNativeMinimapFallback = false;
+                if (this.Settings.ShowNativeMinimapIcons &&
+                    entityValue.EntityState == EntityStates.Useless &&
+                    !hasAzmeriMinimapIcon &&
+                    !isLoathsomeMire &&
+                    !isDeliriumShardBoss &&
+                    entityValue.TryGetComponent<MinimapIcon>(out nativeMmIcon) &&
+                    nativeMmIcon.IsActiveOnMinimap() &&
+                    ShouldDrawNativeMinimapIcon(nativeMmIcon.IconName!))
+                {
+                    hasNativeMinimapFallback = true;
+                }
+
                 if (this.Settings.HideOutsideNetworkBubble && !entityValue.IsValid)
                 {
                     continue;
@@ -1237,7 +1253,8 @@ namespace Radar
                 if (entityValue.EntityState == EntityStates.Useless &&
                     !hasAzmeriMinimapIcon &&
                     !isLoathsomeMire &&
-                    !isDeliriumShardBoss)
+                    !isDeliriumShardBoss &&
+                    !hasNativeMinimapFallback)
                 {
                     this.ForgetOpenedStrongbox(entityValue);
                     continue;
@@ -1254,6 +1271,26 @@ namespace Radar
                 if (screenPos.X < clipMin.X - clipPadding || screenPos.X > clipMax.X + clipPadding ||
                     screenPos.Y < clipMin.Y - clipPadding || screenPos.Y > clipMax.Y + clipPadding)
                 {
+                    continue;
+                }
+
+                if (hasNativeMinimapFallback && nativeMmIcon?.IconName is { Length: > 0 } rawIconName)
+                {
+                    var label = FormatNativeMinimapIconLabel(rawIconName);
+                    var color = GetNativeMinimapIconColor(rawIconName);
+                    var colU32 = ImGui.ColorConvertFloat4ToU32(color);
+                    fgDraw.AddCircleFilled(screenPos, 5f, ImGuiHelper.Color(0, 0, 0, 220));
+                    fgDraw.AddCircleFilled(screenPos, 3.8f, colU32);
+                    if (!string.IsNullOrEmpty(label))
+                    {
+                        var textHalf = this.GetTextHalfSize(label);
+                        var pillMin = new Vector2(screenPos.X + 7f, screenPos.Y - textHalf.Y - 1f);
+                        var pillMax = new Vector2(pillMin.X + (textHalf.X * 2f) + 6f, pillMin.Y + (textHalf.Y * 2f) + 2f);
+                        fgDraw.AddRectFilled(pillMin, pillMax, ImGuiHelper.Color(12, 14, 18, 215), 3f);
+                        fgDraw.AddRect(pillMin, pillMax, colU32, 3f, ImDrawFlags.None, 1f);
+                        fgDraw.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(pillMin.X + 3f, pillMin.Y + 1f), colU32, label);
+                    }
+
                     continue;
                 }
 
@@ -2946,6 +2983,110 @@ namespace Radar
                 Core.Process.WindowArea.Width / 2f,
                 Core.Process.WindowArea.Height / 2f);
             return Vector2.Distance(screenPos, screenCenter) > 35f;
+        }
+
+        private static readonly string[] IgnoredMinimapIconSubstrings =
+        {
+            "Player", "Party", "Minion", "NPC", "Vendor", "Stash", "Guild",
+            "Waypoint", "Checkpoint", "Portal", "Town", "Hideout", "Quest",
+            "Door", "Entrance", "Exit", "Arrow", "Flag", "Arena", "CraftBench", "Salvage"
+        };
+
+        private static readonly string[] GoldMinimapIconSubstrings =
+        {
+            "Boss", "Unique", "Vault", "Reward", "Strongbox", "Chest", "Divine", "Currency", "Logbook"
+        };
+
+        private static readonly string[] PurpleMinimapIconSubstrings =
+        {
+            "Breach", "Ritual", "Delirium", "Expedition", "Abyss", "Essence",
+            "Vaal", "Incursion", "Ultimatum", "Sanctum", "Azmeri", "Spirit", "Mirror"
+        };
+
+        private static readonly string[] MinimapIconPrefixesToTrim =
+        {
+            "RewardChest", "MinimapIcon", "League", "Icon"
+        };
+
+        private static bool ShouldDrawNativeMinimapIcon(string iconName)
+        {
+            if (string.IsNullOrWhiteSpace(iconName))
+            {
+                return false;
+            }
+
+            foreach (var ignored in IgnoredMinimapIconSubstrings)
+            {
+                if (iconName.Contains(ignored, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static string FormatNativeMinimapIconLabel(string iconName)
+        {
+            var trimmed = iconName.Trim();
+            foreach (var prefix in MinimapIconPrefixesToTrim)
+            {
+                if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && trimmed.Length > prefix.Length)
+                {
+                    trimmed = trimmed.Substring(prefix.Length);
+                }
+            }
+
+            var sb = new System.Text.StringBuilder(trimmed.Length + 4);
+            for (var i = 0; i < trimmed.Length; i++)
+            {
+                var c = trimmed[i];
+                if (c == '_' || c == '-')
+                {
+                    if (sb.Length > 0 && sb[^1] != ' ')
+                    {
+                        sb.Append(' ');
+                    }
+
+                    continue;
+                }
+
+                if (i > 0 && char.IsUpper(c) && char.IsLower(trimmed[i - 1]) && sb.Length > 0 && sb[^1] != ' ')
+                {
+                    sb.Append(' ');
+                }
+
+                sb.Append(c);
+            }
+
+            var result = sb.ToString().Trim();
+            if (result.Length > 14)
+            {
+                result = result.Substring(0, 14).TrimEnd();
+            }
+
+            return result;
+        }
+
+        private static Vector4 GetNativeMinimapIconColor(string iconName)
+        {
+            foreach (var kw in GoldMinimapIconSubstrings)
+            {
+                if (iconName.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new Vector4(1f, 215f / 255f, 64f / 255f, 1f);
+                }
+            }
+
+            foreach (var kw in PurpleMinimapIconSubstrings)
+            {
+                if (iconName.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                {
+                    return new Vector4(200f / 255f, 110f / 255f, 1f, 1f);
+                }
+            }
+
+            return new Vector4(90f / 255f, 225f / 255f, 1f, 1f);
         }
     }
 }

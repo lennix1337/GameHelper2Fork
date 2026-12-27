@@ -26,6 +26,16 @@ namespace GameHelper.RemoteObjects.Components
         public string? IconName { get; private set; }
 
         /// <summary>
+        ///     Gets whether the icon is hidden by the game (+0x38 != 0).
+        /// </summary>
+        public bool IsHidden { get; private set; }
+
+        /// <summary>
+        ///     Gets whether the icon is registered with the minimap system (+0x39 != 0).
+        /// </summary>
+        public bool IsRegistered { get; private set; }
+
+        /// <summary>
         ///     Live read of the int immediately after the component header. Non-zero means the
         ///     encounter icon is faded because the reward was claimed. Read on demand: the flag
         ///     flips while the component address stays put.
@@ -40,11 +50,41 @@ namespace GameHelper.RemoteObjects.Components
             return Core.Process.Handle.ReadMemory<int>(this.Address + 0x10) != 0;
         }
 
+        /// <summary>
+        ///     Live read of the hidden flag at +0x38. Non-zero means the native minimap icon is hidden.
+        /// </summary>
+        public bool IsHiddenNow()
+        {
+            if (this.Address == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            return Core.Process.Handle.ReadMemory<byte>(this.Address + 0x38) != 0;
+        }
+
+        /// <summary>
+        ///     Returns true when the component has a resolved icon name and is neither hidden nor completed.
+        /// </summary>
+        public bool IsActiveOnMinimap()
+        {
+            return !string.IsNullOrEmpty(this.IconName) && !this.IsHiddenNow() && !this.IsEncounterComplete();
+        }
+
+        /// <inheritdoc/>
+        protected override void CleanUpData()
+        {
+            base.CleanUpData();
+            this.IconName = null;
+            this.IsHidden = false;
+            this.IsRegistered = false;
+        }
+
         /// <inheritdoc/>
         internal override void ToImGui()
         {
             base.ToImGui();
-            ImGui.Text($"Icon Name: {this.IconName ?? "(none)"}");
+            ImGui.Text($"Icon Name: {this.IconName ?? "(none)"} | Hidden: {this.IsHiddenNow()} | Complete: {this.IsEncounterComplete()}");
         }
 
         private string? TryReadUtf16String(IntPtr address)
@@ -74,13 +114,15 @@ namespace GameHelper.RemoteObjects.Components
         protected override void UpdateData(bool hasAddressChanged)
         {
             var reader = Core.Process.Handle;
-            var header = reader.ReadMemory<ComponentHeader>(this.Address);
-            this.OwnerEntityAddress = header.EntityPtr;
+            var data = reader.ReadMemory<MinimapIconOffsets>(this.Address);
+            this.OwnerEntityAddress = data.Header.EntityPtr;
+            this.IsHidden = data.IsHidden != 0;
+            this.IsRegistered = data.IsRegistered != 0;
 
             // Read icon name: offset 0x20 -> dat row pointer -> +0x00 -> UTF-16 string
             try
             {
-                var ptr20 = reader.ReadMemory<IntPtr>(this.Address + 0x20);
+                var ptr20 = data.MinimapIconDatRowPtr;
                 if (ptr20 != IntPtr.Zero && (long)ptr20 > 0x10000)
                 {
                     var namePtr = reader.ReadMemory<IntPtr>(ptr20);

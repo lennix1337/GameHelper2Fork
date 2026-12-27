@@ -199,6 +199,12 @@ namespace Radar
         public bool ShowEntityPaths = true;
 
         /// <summary>
+        /// When enabled, draws fallback badges for active native PoE2 MinimapIcon entities
+        /// (verified via zword) that are not already covered by Radar's built-in icon rules.
+        /// </summary>
+        public bool ShowNativeMinimapIcons = true;
+
+        /// <summary>
         /// When enabled, once the player gets close to a target that has a path,
         /// that target is remembered for the current map and its path is no longer drawn.
         /// Reset on area change or via the "Reset Reached Paths" button.

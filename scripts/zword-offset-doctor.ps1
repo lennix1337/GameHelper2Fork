@@ -195,6 +195,37 @@ Add-Check 'GroundEffect' 'BaseRadius' '0x68' $geRadius
 Add-Check 'GroundEffect' 'IsDisabled' '0x80' $geDisabled
 Add-Check 'GroundEffect' 'IsActive'   '0x82' $geActive
 
+# 7. MinimapIcon (IsCompleteFlag = 0x10, DatRowPtr = 0x20, IsHidden = 0x38, IsRegistered = 0x39)
+$mmFuncs = Find-AnchorFunc -Query 'MinimapIcon' -MustContainText 'MinimapIcon' -Limit 32
+$mmGetAddr = ''
+foreach ($fn in $mmFuncs) {
+    $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+    if ($code -match 'rcx->field_10\s*\+\s*v3\s*\*\s*8') {
+        $mmGetAddr = $fn.address
+        break
+    }
+}
+$mmComplete = ''; $mmDatRow = ''; $mmHidden = ''; $mmRegistered = ''
+if ($mmGetAddr) {
+    $mmCallersJson = zword callers $ExePath $mmGetAddr | ConvertFrom-Json
+    foreach ($caller in $mmCallersJson.callers) {
+        $code = (zword decompile $ExePath $caller.address --text) -join "`n"
+        if (-not $mmHidden -and $code -match 'v1->field_([0-9a-fA-F]+)\s*=\s*1;\s*if\s*\(v1->field_([0-9a-fA-F]+)\s*!=\s*0\)[\s\S]{0,120}v1->field_([0-9a-fA-F]+)\s*=\s*1;') {
+            $mmHidden = '0x' + $Matches[1]
+            $mmRegistered = '0x' + $Matches[2]
+            $mmComplete = '0x' + $Matches[3]
+        }
+        if (-not $mmDatRow -and $code -match 'v1\s*\+\s*5\s*/\*\s*0x28\s+bytes\s*\*/' -and $code -match 'v1\[([0-9]+)\]\s*=\s*v4;') {
+            $mmDatRow = '0x{0:x}' -f ([int]$Matches[1] * 8)
+        }
+        if ($mmComplete -and $mmDatRow -and $mmHidden -and $mmRegistered) { break }
+    }
+}
+Add-Check 'MinimapIcon' 'IsCompleteFlag' '0x10' $mmComplete
+Add-Check 'MinimapIcon' 'DatRowPtr'      '0x20' $mmDatRow
+Add-Check 'MinimapIcon' 'IsHidden'       '0x38' $mmHidden
+Add-Check 'MinimapIcon' 'IsRegistered'   '0x39' $mmRegistered
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 
