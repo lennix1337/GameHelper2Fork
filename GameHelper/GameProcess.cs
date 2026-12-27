@@ -106,7 +106,28 @@ namespace GameHelper
         }
 
         /// <summary>
+        ///     Returns live Win32 foreground state for the game window without waiting for the monitor coroutine.
+        /// </summary>
+        public bool IsGameForegroundLive()
+        {
+            var hwnd = this.Information?.MainWindowHandle ?? IntPtr.Zero;
+            if (hwnd == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            if (GetForegroundWindow() == hwnd)
+            {
+                this.Foreground = true;
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
         ///     Returns Win32 foreground focus to the game window (e.g. after clicking an ImGui Start button).
+        ///     Uses AttachThreadInput so Windows reliably transfers foreground focus from the overlay.
         /// </summary>
         public bool FocusGameWindow()
         {
@@ -118,7 +139,47 @@ namespace GameHelper
                     return false;
                 }
 
-                return SetForegroundWindow(hwnd);
+                var fg = GetForegroundWindow();
+                if (fg == hwnd)
+                {
+                    this.Foreground = true;
+                    return true;
+                }
+
+                var curTid = GetCurrentThreadId();
+                var fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+                var targetTid = GetWindowThreadProcessId(hwnd, out _);
+
+                var attachedFg = false;
+                var attachedTarget = false;
+                try
+                {
+                    if (fgTid != 0 && fgTid != curTid)
+                    {
+                        attachedFg = AttachThreadInput(curTid, fgTid, true);
+                    }
+
+                    if (targetTid != 0 && targetTid != curTid && targetTid != fgTid)
+                    {
+                        attachedTarget = AttachThreadInput(curTid, targetTid, true);
+                    }
+
+                    _ = BringWindowToTop(hwnd);
+                    _ = SetForegroundWindow(hwnd);
+                }
+                finally
+                {
+                    if (attachedTarget) _ = AttachThreadInput(curTid, targetTid, false);
+                    if (attachedFg) _ = AttachThreadInput(curTid, fgTid, false);
+                }
+
+                var ok = GetForegroundWindow() == hwnd;
+                if (ok)
+                {
+                    this.Foreground = true;
+                }
+
+                return ok;
             }
             catch
             {
@@ -486,6 +547,12 @@ namespace GameHelper
         [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")] private static extern bool BringWindowToTop(IntPtr hWnd);
+
+        [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+        [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
 
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 

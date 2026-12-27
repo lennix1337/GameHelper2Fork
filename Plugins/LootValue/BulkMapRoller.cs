@@ -24,6 +24,38 @@ namespace LootValue
     /// </summary>
     internal sealed class BulkMapRoller
     {
+        private static readonly string[] OrbBatchOrder =
+        {
+            "Alch",
+            "Transmute",
+            "Augment",
+            "Regal",
+            "Exalt",
+            "Chaos",
+            "Scour",
+            "Vaal",
+        };
+
+        private sealed class SlotRunState
+        {
+            public SlotRunState(BulkTargetSlot slot)
+            {
+                this.Slot = slot;
+                this.CurrentAddr = slot.ItemAddress;
+            }
+
+            public BulkTargetSlot Slot { get; }
+            public IntPtr CurrentAddr { get; set; }
+            public bool Done { get; set; }
+            public bool Ready { get; set; }
+            public bool SkippedLocked { get; set; }
+            public bool SkippedUnid { get; set; }
+            public bool Blocked { get; set; }
+            public string? BlockReason { get; set; }
+            public bool AppliedVaal { get; set; }
+            public int Attempts { get; set; }
+        }
+
         private volatile bool running;
         private CancellationTokenSource? cts;
         private volatile string status = "Pronto.";
@@ -62,12 +94,16 @@ namespace LootValue
                 return;
             }
 
+            // Hand foreground focus back to PoE2 from the UI thread immediately on button click.
+            Core.Process.FocusGameWindow();
+
             this.running = true;
             this.OrbsUsed = 0;
             this.ItemsReady = 0;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
-            var targets = new List<BulkTargetSlot>(candidates);
+            var states = new List<SlotRunState>(candidates.Count);
+            foreach (var c in candidates) states.Add(new SlotRunState(c));
             var orbMap = new Dictionary<string, (int X, int Y)>(orbs, StringComparer.OrdinalIgnoreCase);
             var minMods = Math.Clamp(this.MinWaystoneMods, 2, 6);
             var maxOrbs = Math.Clamp(this.MaxTotalOrbs, 1, 500);
@@ -83,48 +119,55 @@ namespace LootValue
                         return;
                     }
 
-                    var skippedLocked = 0;
-                    var skippedUnid = 0;
-                    var blockedCount = 0;
-                    string? lastBlockReason = null;
+                    bool Aborted() => token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput();
 
-                    for (var idx = 0; idx < targets.Count; idx++)
+                    Item? ReadStateItem(SlotRunState st)
                     {
-                        var slot = targets[idx];
-                        if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput())
+                        if (st.CurrentAddr == IntPtr.Zero)
+                        {
+                            st.CurrentAddr = resolveLiveItemAddress(st.Slot.PanelAddress, st.Slot.ClientX, st.Slot.ClientY);
+                        }
+
+                        var it = ItemModHelper.ReadFreshItem(st.CurrentAddr);
+                        if (it == null)
+                        {
+                            var refreshed = resolveLiveItemAddress(st.Slot.PanelAddress, st.Slot.ClientX, st.Slot.ClientY);
+                            if (refreshed != IntPtr.Zero)
+                            {
+                                st.CurrentAddr = refreshed;
+                                it = ItemModHelper.ReadFreshItem(st.CurrentAddr);
+                            }
+                        }
+
+                        return it;
+                    }
+
+                    for (var sweep = 0; sweep < 6 && this.OrbsUsed < maxOrbs; sweep++)
+                    {
+                        if (Aborted())
                         {
                             this.status = $"Abortado após {this.OrbsUsed} orb(s) ({this.ItemsReady} prontos).";
                             return;
                         }
 
-                        var currentAddr = slot.ItemAddress;
-                        var appliedVaalThisItem = false;
-                        var perItemAttempts = 0;
-                        while (perItemAttempts < 12 && this.OrbsUsed < maxOrbs)
+                        var batches = new Dictionary<string, List<SlotRunState>>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var st in states)
                         {
-                            if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput())
+                            if (st.Done) continue;
+                            if (st.Attempts >= 12)
                             {
-                                this.status = $"Abortado após {this.OrbsUsed} orb(s) ({this.ItemsReady} prontos).";
-                                return;
+                                st.Done = true;
+                                st.Blocked = true;
+                                st.BlockReason = "Limite de tentativas";
+                                continue;
                             }
 
-                            if (currentAddr == IntPtr.Zero)
-                            {
-                                currentAddr = resolveLiveItemAddress(slot.PanelAddress, slot.ClientX, slot.ClientY);
-                            }
-
-                            var item = ItemModHelper.ReadFreshItem(currentAddr);
+                            var item = ReadStateItem(st);
                             if (item == null)
                             {
-                                var refreshed = resolveLiveItemAddress(slot.PanelAddress, slot.ClientX, slot.ClientY);
-                                if (refreshed != IntPtr.Zero)
-                                {
-                                    currentAddr = refreshed;
-                                    item = ItemModHelper.ReadFreshItem(currentAddr);
-                                }
+                                st.Done = true;
+                                continue;
                             }
-
-                            if (item == null) break;
 
                             var nextOrb = PickNextOrb(
                                 item,
@@ -138,91 +181,254 @@ namespace LootValue
                                 out var blockReason);
                             if (isReady)
                             {
+                                st.Done = true;
+                                st.Ready = true;
                                 this.ItemsReady++;
-                                break;
+                                continue;
                             }
 
                             if (isSkippedLocked)
                             {
-                                if (appliedVaalThisItem) this.ItemsReady++;
-                                else skippedLocked++;
-                                break;
+                                st.Done = true;
+                                if (st.AppliedVaal)
+                                {
+                                    st.Ready = true;
+                                    this.ItemsReady++;
+                                }
+                                else
+                                {
+                                    st.SkippedLocked = true;
+                                }
+
+                                continue;
                             }
 
                             if (isSkippedUnid)
                             {
-                                skippedUnid++;
-                                break;
+                                st.Done = true;
+                                st.SkippedUnid = true;
+                                continue;
                             }
 
                             if (!nextOrb.HasValue)
                             {
+                                st.Done = true;
                                 if (blockReason != null)
                                 {
-                                    blockedCount++;
-                                    lastBlockReason = blockReason;
+                                    st.Blocked = true;
+                                    st.BlockReason = blockReason;
                                 }
 
-                                break;
+                                continue;
                             }
 
-                            var (orbName, ox, oy) = nextOrb.Value;
-                            if (string.Equals(orbName, "Vaal", StringComparison.OrdinalIgnoreCase))
+                            var orbName = nextOrb.Value.Name;
+                            if (!batches.TryGetValue(orbName, out var list))
                             {
-                                appliedVaalThisItem = true;
+                                list = new List<SlotRunState>();
+                                batches[orbName] = list;
                             }
 
-                            var beforeSig = BuildModSig(item);
-                            this.status = $"Item {idx + 1}/{targets.Count}: aplicando {orbName} (orbs {this.OrbsUsed + 1}/{maxOrbs})";
+                            list.Add(st);
+                        }
 
-                            if (!LootValueInput.RightClickAt(ox, oy)) return;
-                            Thread.Sleep(LootValueInput.NextGaussianMs(95, 22, 60, 155));
-                            if (!LootValueInput.LeftClickAt(slot.ScreenX, slot.ScreenY)) return;
+                        if (batches.Count == 0) break;
 
-                            this.OrbsUsed++;
-                            perItemAttempts++;
-
-                            // Wait up to 1000ms for memory update (PoE2 may allocate a new entity pointer on orb apply)
-                            var changed = false;
-                            for (var p = 0; p < 40; p++)
+                        var madeProgress = false;
+                        foreach (var orbName in OrbBatchOrder)
+                        {
+                            if (this.OrbsUsed >= maxOrbs) break;
+                            if (!batches.TryGetValue(orbName, out var list) || list.Count == 0) continue;
+                            if (!orbMap.TryGetValue(orbName, out var orbPos)) continue;
+                            if (Aborted())
                             {
-                                if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape)) break;
-                                Thread.Sleep(25);
-                                var liveAddr = resolveLiveItemAddress(slot.PanelAddress, slot.ClientX, slot.ClientY);
-                                if (liveAddr != IntPtr.Zero && liveAddr != currentAddr)
+                                this.status = $"Abortado após {this.OrbsUsed} orb(s) ({this.ItemsReady} prontos).";
+                                return;
+                            }
+
+                            this.status = $"Lote {orbName} x{list.Count} (orbs {this.OrbsUsed}/{maxOrbs})";
+                            if (!LootValueInput.RightClickAt(orbPos.X, orbPos.Y, jitterPx: 2, fast: true))
+                            {
+                                this.status = $"Abortado após {this.OrbsUsed} orb(s) ({this.ItemsReady} prontos).";
+                                return;
+                            }
+
+                            Thread.Sleep(LootValueInput.NextGaussianMs(28, 6, 18, 42));
+                            LootValueInput.SetShiftHeld(true);
+                            try
+                            {
+                                foreach (var st in list)
                                 {
-                                    var after = ItemModHelper.ReadFreshItem(liveAddr);
-                                    if (after != null)
+                                    if (st.Done || this.OrbsUsed >= maxOrbs) continue;
+                                    var isFirstClickOnSlot = true;
+
+                                    while (!st.Done && st.Attempts < 12 && this.OrbsUsed < maxOrbs)
                                     {
-                                        currentAddr = liveAddr;
-                                        changed = true;
-                                        break;
+                                        if (Aborted())
+                                        {
+                                            this.status = $"Abortado após {this.OrbsUsed} orb(s) ({this.ItemsReady} prontos).";
+                                            return;
+                                        }
+
+                                        var item = ReadStateItem(st);
+                                        if (item == null)
+                                        {
+                                            st.Done = true;
+                                            break;
+                                        }
+
+                                        var beforeSig = BuildModSig(item);
+                                        this.status = $"Shift+{orbName} -> {this.OrbsUsed + 1}/{maxOrbs} ({this.ItemsReady}/{states.Count} prontos)";
+
+                                        var clicked = isFirstClickOnSlot
+                                            ? LootValueInput.LeftClickAt(st.Slot.ScreenX, st.Slot.ScreenY, jitterPx: 2, holdShift: false, fast: true)
+                                            : LootValueInput.LeftClickInPlace(st.Slot.ScreenX, st.Slot.ScreenY, jitterPx: 2);
+                                        if (!clicked)
+                                        {
+                                            this.status = $"Abortado após {this.OrbsUsed} orb(s) ({this.ItemsReady} prontos).";
+                                            return;
+                                        }
+
+                                        isFirstClickOnSlot = false;
+                                        this.OrbsUsed++;
+                                        st.Attempts++;
+                                        madeProgress = true;
+                                        if (string.Equals(orbName, "Vaal", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            st.AppliedVaal = true;
+                                        }
+
+                                        // Wait up to 750ms for PoE2 to update memory / swap entity pointer.
+                                        var changed = false;
+                                        for (var p = 0; p < 50; p++)
+                                        {
+                                            if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape)) break;
+                                            Thread.Sleep(15);
+                                            var liveAddr = resolveLiveItemAddress(st.Slot.PanelAddress, st.Slot.ClientX, st.Slot.ClientY);
+                                            if (liveAddr != IntPtr.Zero && liveAddr != st.CurrentAddr)
+                                            {
+                                                var after = ItemModHelper.ReadFreshItem(liveAddr);
+                                                if (after != null)
+                                                {
+                                                    st.CurrentAddr = liveAddr;
+                                                    changed = true;
+                                                    break;
+                                                }
+                                            }
+                                            else
+                                            {
+                                                var after = ItemModHelper.ReadFreshItem(st.CurrentAddr);
+                                                if (after != null && !string.Equals(beforeSig, BuildModSig(after), StringComparison.Ordinal))
+                                                {
+                                                    changed = true;
+                                                    break;
+                                                }
+                                            }
+                                        }
+
+                                        if (!changed)
+                                        {
+                                            st.Done = true;
+                                            st.Blocked = true;
+                                            st.BlockReason = $"Sem resposta após {orbName}";
+                                            break;
+                                        }
+
+                                        Thread.Sleep(LootValueInput.NextGaussianMs(22, 5, 14, 36));
+                                        var updated = ReadStateItem(st);
+                                        if (updated == null) break;
+
+                                        var next = PickNextOrb(
+                                            updated,
+                                            orbMap,
+                                            minMods,
+                                            vaalT15,
+                                            dangerousPatternsCsv,
+                                            out var isReadyNow,
+                                            out var isLockedNow,
+                                            out var isUnidNow,
+                                            out var nextBlockReason);
+                                        if (isReadyNow)
+                                        {
+                                            st.Done = true;
+                                            st.Ready = true;
+                                            this.ItemsReady++;
+                                            break;
+                                        }
+
+                                        if (isLockedNow)
+                                        {
+                                            st.Done = true;
+                                            if (st.AppliedVaal)
+                                            {
+                                                st.Ready = true;
+                                                this.ItemsReady++;
+                                            }
+                                            else
+                                            {
+                                                st.SkippedLocked = true;
+                                            }
+
+                                            break;
+                                        }
+
+                                        if (isUnidNow)
+                                        {
+                                            st.Done = true;
+                                            st.SkippedUnid = true;
+                                            break;
+                                        }
+
+                                        if (!next.HasValue)
+                                        {
+                                            st.Done = true;
+                                            if (nextBlockReason != null)
+                                            {
+                                                st.Blocked = true;
+                                                st.BlockReason = nextBlockReason;
+                                            }
+
+                                            break;
+                                        }
+
+                                        if (!string.Equals(next.Value.Name, orbName, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            break;
+                                        }
                                     }
                                 }
-                                else
+                            }
+                            finally
+                            {
+                                LootValueInput.SetShiftHeld(false);
+                                if (!token.IsCancellationRequested && !LootValueInput.IsKeyDown(LootValueInput.VkEscape))
                                 {
-                                    var after = ItemModHelper.ReadFreshItem(currentAddr);
-                                    if (after != null && !string.Equals(beforeSig, BuildModSig(after), StringComparison.Ordinal))
-                                    {
-                                        changed = true;
-                                        break;
-                                    }
+                                    Thread.Sleep(18);
+                                    LootValueInput.RightClickCancelInPlace();
                                 }
                             }
+                        }
 
-                            if (!changed)
-                            {
-                                blockedCount++;
-                                lastBlockReason = $"Sem resposta após {orbName}";
-                                break;
-                            }
+                        if (!madeProgress) break;
+                    }
 
-                            Thread.Sleep(LootValueInput.NextGaussianMs(135, 32, 85, 230));
+                    var skippedLocked = 0;
+                    var skippedUnid = 0;
+                    var blockedCount = 0;
+                    string? lastBlockReason = null;
+                    foreach (var st in states)
+                    {
+                        if (st.SkippedLocked) skippedLocked++;
+                        if (st.SkippedUnid) skippedUnid++;
+                        if (st.Blocked)
+                        {
+                            blockedCount++;
+                            lastBlockReason = st.BlockReason;
                         }
                     }
 
                     var sb = new StringBuilder();
-                    sb.Append($"CONCLUÍDO: {this.ItemsReady}/{targets.Count} prontos");
+                    sb.Append($"CONCLUÍDO: {this.ItemsReady}/{states.Count} prontos");
                     if (skippedLocked > 0) sb.Append($" | {skippedLocked} corr/mirror");
                     if (skippedUnid > 0) sb.Append($" | {skippedUnid} unid");
                     if (blockedCount > 0) sb.Append($" | {blockedCount} bloq ({lastBlockReason})");
@@ -235,6 +441,7 @@ namespace LootValue
                 }
                 finally
                 {
+                    LootValueInput.SetShiftHeld(false);
                     this.running = false;
                 }
             }, token);

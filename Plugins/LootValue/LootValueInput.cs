@@ -120,24 +120,31 @@ namespace LootValue
         private static extern nint GlobalFree(nint hMem);
 
         internal static bool CanSendInput() =>
-            !Core.GHSettings.ReadOnlyMode && Core.Process.Foreground;
+            !Core.GHSettings.ReadOnlyMode && (Core.Process.Foreground || Core.Process.IsGameForegroundLive());
 
         /// <summary>
         ///     Returns focus to PoE2 after clicking an overlay button so automation starts reliably.
         /// </summary>
-        internal static bool EnsureGameFocused(int waitMs = 350)
+        internal static bool EnsureGameFocused(int waitMs = 500)
         {
             if (Core.GHSettings.ReadOnlyMode) return false;
-            if (Core.Process.Foreground) return true;
-            Core.Process.FocusGameWindow();
-            var deadline = Environment.TickCount64 + Math.Max(50, waitMs);
+            if (Core.Process.IsGameForegroundLive()) return true;
+            var deadline = Environment.TickCount64 + Math.Max(60, waitMs);
+            var nextFocusTry = 0L;
             while (Environment.TickCount64 < deadline)
             {
-                if (Core.Process.Foreground) return true;
-                Thread.Sleep(20);
+                if (Core.Process.IsGameForegroundLive()) return true;
+                var now = Environment.TickCount64;
+                if (now >= nextFocusTry)
+                {
+                    Core.Process.FocusGameWindow();
+                    nextFocusTry = now + 60;
+                }
+
+                Thread.Sleep(15);
             }
 
-            return Core.Process.Foreground;
+            return Core.Process.IsGameForegroundLive();
         }
 
         internal static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
@@ -176,11 +183,12 @@ namespace LootValue
         ///     Moves the cursor along a cubic Bezier curve with smoothstep ease-in-out and optional
         ///     2-4px micro-overshoot on longer travels. Checks focus and ESC on every step.
         /// </summary>
-        internal static bool MoveCursor(int x, int y, int jitterPx = 3)
+        internal static bool MoveCursor(int x, int y, int jitterPx = 3, bool fast = false)
         {
             if (!CanSendInput()) return false;
-            var jx = jitterPx > 0 ? NextGaussianMs(0, jitterPx * 0.55, -jitterPx, jitterPx) : 0;
-            var jy = jitterPx > 0 ? NextGaussianMs(0, jitterPx * 0.55, -jitterPx, jitterPx) : 0;
+            var effJitter = fast ? Math.Min(jitterPx, 2) : jitterPx;
+            var jx = effJitter > 0 ? NextGaussianMs(0, effJitter * 0.55, -effJitter, effJitter) : 0;
+            var jy = effJitter > 0 ? NextGaussianMs(0, effJitter * 0.55, -effJitter, effJitter) : 0;
             var targetX = x + jx;
             var targetY = y + jy;
 
@@ -201,20 +209,24 @@ namespace LootValue
             var px = -dy / dist;
             var py = dx / dist;
             var curveSign = Random.Shared.Next(2) == 0 ? 1.0 : -1.0;
-            var arcAmp = dist * (0.06 + (Random.Shared.NextDouble() * 0.09)) * curveSign;
+            var arcAmp = dist * (fast ? (0.03 + (Random.Shared.NextDouble() * 0.05)) : (0.06 + (Random.Shared.NextDouble() * 0.09))) * curveSign;
 
             var c1x = start.X + (dx * 0.30) + (px * arcAmp);
             var c1y = start.Y + (dy * 0.30) + (py * arcAmp);
             var c2x = start.X + (dx * 0.72) + (px * arcAmp * 0.45);
             var c2y = start.Y + (dy * 0.72) + (py * arcAmp * 0.45);
 
-            var doOvershoot = dist > 160.0 && Random.Shared.NextDouble() < 0.65;
+            var doOvershoot = !fast && dist > 160.0 && Random.Shared.NextDouble() < 0.65;
             var osX = doOvershoot ? targetX + ((dx / dist) * Random.Shared.Next(2, 5)) : targetX;
             var osY = doOvershoot ? targetY + ((dy / dist) * Random.Shared.Next(2, 5)) : targetY;
 
-            var steps = Math.Clamp((int)Math.Round(8 + (dist / 58.0)), 10, 26);
-            var totalMs = Math.Clamp(NextGaussianMs(78 + (dist * 0.14), 22, 68, 260), 68, 260);
-            var stepSleep = Math.Max(3, totalMs / steps);
+            var steps = fast
+                ? Math.Clamp((int)Math.Round(5 + (dist / 110.0)), 6, 13)
+                : Math.Clamp((int)Math.Round(8 + (dist / 58.0)), 10, 26);
+            var totalMs = fast
+                ? Math.Clamp(NextGaussianMs(36 + (dist * 0.055), 8, 30, 95), 30, 95)
+                : Math.Clamp(NextGaussianMs(78 + (dist * 0.14), 22, 68, 260), 68, 260);
+            var stepSleep = Math.Max(2, totalMs / steps);
 
             for (var s = 1; s <= steps; s++)
             {
@@ -232,7 +244,7 @@ namespace LootValue
                          (3 * inv * t * t * c2y) +
                          (t * t * t * osY);
                 SetCursorPos((int)Math.Round(bx), (int)Math.Round(by));
-                Thread.Sleep(stepSleep + Random.Shared.Next(0, 3));
+                Thread.Sleep(stepSleep + (fast ? Random.Shared.Next(0, 2) : Random.Shared.Next(0, 3)));
             }
 
             if (doOvershoot)
@@ -244,34 +256,75 @@ namespace LootValue
             return true;
         }
 
-        internal static bool LeftClickAt(int x, int y, int jitterPx = 3, bool holdShift = false)
+        internal static bool LeftClickAt(int x, int y, int jitterPx = 3, bool holdShift = false, bool fast = false)
         {
             if (!CanSendInput()) return false;
-            if (!MoveCursor(x, y, jitterPx)) return false;
-            Thread.Sleep(NextGaussianMs(42, 12, 24, 78));
+            if (!MoveCursor(x, y, jitterPx, fast)) return false;
+            Thread.Sleep(fast ? NextGaussianMs(16, 4, 10, 28) : NextGaussianMs(42, 12, 24, 78));
 
             if (holdShift)
             {
                 SendKey(VkShift, down: true);
-                Thread.Sleep(NextGaussianMs(28, 8, 16, 52));
+                Thread.Sleep(fast ? NextGaussianMs(14, 3, 8, 22) : NextGaussianMs(28, 8, 16, 52));
             }
 
             try
             {
                 if (!SendMouse(MouseeventfLeftdown)) return false;
-                Thread.Sleep(NextGaussianMs(78, 16, 52, 118));
+                Thread.Sleep(fast ? NextGaussianMs(30, 6, 20, 46) : NextGaussianMs(78, 16, 52, 118));
                 var ok = SendMouse(MouseeventfLeftup);
-                HumanMicroPauseIfTriggered();
+                if (!fast) HumanMicroPauseIfTriggered();
                 return ok;
             }
             finally
             {
                 if (holdShift)
                 {
-                    Thread.Sleep(NextGaussianMs(24, 6, 14, 42));
+                    Thread.Sleep(fast ? NextGaussianMs(12, 3, 8, 20) : NextGaussianMs(24, 6, 14, 42));
                     SendKey(VkShift, down: false);
                 }
             }
+        }
+
+        internal static bool LeftClickInPlace(int x, int y, int jitterPx = 2)
+        {
+            if (!CanSendInput()) return false;
+            var effJitter = Math.Min(jitterPx, 2);
+            var jx = effJitter > 0 ? NextGaussianMs(0, effJitter * 0.55, -effJitter, effJitter) : 0;
+            var jy = effJitter > 0 ? NextGaussianMs(0, effJitter * 0.55, -effJitter, effJitter) : 0;
+            var targetX = x + jx;
+            var targetY = y + jy;
+
+            if (GetCursorPos(out var cur))
+            {
+                var dx = targetX - cur.X;
+                var dy = targetY - cur.Y;
+                if ((dx * dx) + (dy * dy) <= 18 * 18)
+                {
+                    if (!SetCursorPos(targetX, targetY)) return false;
+                }
+                else if (!MoveCursor(x, y, effJitter, fast: true))
+                {
+                    return false;
+                }
+            }
+            else if (!SetCursorPos(targetX, targetY))
+            {
+                return false;
+            }
+
+            Thread.Sleep(NextGaussianMs(10, 3, 6, 18));
+            if (!SendMouse(MouseeventfLeftdown)) return false;
+            Thread.Sleep(NextGaussianMs(28, 6, 20, 44));
+            return SendMouse(MouseeventfLeftup);
+        }
+
+        internal static void RightClickCancelInPlace()
+        {
+            if (!CanSendInput()) return;
+            if (!SendMouse(MouseeventfRightdown)) return;
+            Thread.Sleep(22);
+            _ = SendMouse(MouseeventfRightup);
         }
 
         internal static bool CtrlLeftClickAt(int x, int y, int jitterPx = 3)
@@ -296,15 +349,15 @@ namespace LootValue
             }
         }
 
-        internal static bool RightClickAt(int x, int y, int jitterPx = 3)
+        internal static bool RightClickAt(int x, int y, int jitterPx = 3, bool fast = false)
         {
             if (!CanSendInput()) return false;
-            if (!MoveCursor(x, y, jitterPx)) return false;
-            Thread.Sleep(NextGaussianMs(42, 12, 24, 76));
+            if (!MoveCursor(x, y, jitterPx, fast)) return false;
+            Thread.Sleep(fast ? NextGaussianMs(16, 4, 10, 28) : NextGaussianMs(42, 12, 24, 76));
             if (!SendMouse(MouseeventfRightdown)) return false;
-            Thread.Sleep(NextGaussianMs(78, 16, 52, 118));
+            Thread.Sleep(fast ? NextGaussianMs(30, 6, 20, 46) : NextGaussianMs(78, 16, 52, 118));
             var ok = SendMouse(MouseeventfRightup);
-            HumanMicroPauseIfTriggered();
+            if (!fast) HumanMicroPauseIfTriggered();
             return ok;
         }
 
