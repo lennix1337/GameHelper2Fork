@@ -359,6 +359,7 @@ namespace LootValue
             this.status = $"★ PAROU! {reason} ({this.rollsDone} roll(s))";
             this.jackpotBannerText = $"★ CRAFT JACKPOT! {reason} ({this.rollsDone} rolls)";
             this.jackpotBannerUntilMs = Environment.TickCount64 + 6000;
+            GameHelper.Utils.VoiceCalloutEngine.Speak("craft_jackpot", "Craft pronto!", 2000);
             _ = Task.Run(() =>
             {
                 try

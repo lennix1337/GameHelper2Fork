@@ -57,5 +57,9 @@ namespace ExpeditionPlanner
         public float EstExPerChest = 1.0f;
 
         public float EstExGoodRemnantBonus = 3.5f;
+
+        public bool EnableAutoPlaceExplosives = true;
+
+        public int PlaceExplosiveVk = 0x56; // V key
     }
 }

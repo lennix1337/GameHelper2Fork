@@ -59,6 +59,7 @@ namespace ExpeditionPlanner
         private Task? pendingPlanTask;
 
         private ActiveCoroutine? onAreaChangeCoroutine;
+        private readonly ExpeditionAutoPlacer autoPlacer = new();
 
         private string SettingPathname => Path.Join(this.DllDirectory, "config", "settings.txt");
 
@@ -88,6 +89,7 @@ namespace ExpeditionPlanner
         {
             this.onAreaChangeCoroutine?.Cancel();
             this.onAreaChangeCoroutine = null;
+            this.autoPlacer.Stop();
         }
 
         /// <inheritdoc />
@@ -108,6 +110,7 @@ namespace ExpeditionPlanner
             ImGui.Checkbox("Show Chain Lines", ref this.Settings.ShowChainLines);
             ImGui.Checkbox("Show Remnant Badges", ref this.Settings.ShowRemnantBadges);
             ImGui.Checkbox("Show Summary Window", ref this.Settings.ShowSummaryWindow);
+            ImGui.Checkbox("Auto-Place Explosives (F4, Bezier Human-Like)", ref this.Settings.EnableAutoPlaceExplosives);
             ImGui.Separator();
 
             var changed = false;
@@ -214,6 +217,14 @@ namespace ExpeditionPlanner
             if (this.Settings.ShowLargeMapOverlay)
             {
                 this.DrawLargeMapOverlay(area);
+            }
+
+            if (this.Settings.EnableAutoPlaceExplosives &&
+                this.plannedBlasts.Length > 0 &&
+                ClickableTransparentOverlay.Win32.Utils.IsKeyPressedAndNotTimeout(ClickableTransparentOverlay.Win32.VK.F4, 450))
+            {
+                if (this.autoPlacer.IsRunning) this.autoPlacer.Stop();
+                else this.autoPlacer.Start(this.plannedBlasts, Core.States.InGameStateObject.CurrentWorldInstance, this.Settings.PlaceExplosiveVk);
             }
 
             if (this.Settings.ShowSummaryWindow && this.cachedTargets.Count > 0)
@@ -1121,6 +1132,21 @@ namespace ExpeditionPlanner
                 }
 
                 var blasts = this.plannedBlasts;
+                if (this.Settings.EnableAutoPlaceExplosives && blasts.Length > 0 && !Core.GHSettings.ReadOnlyMode)
+                {
+                    if (this.autoPlacer.IsRunning)
+                    {
+                        if (ImGui.SmallButton("■ Parar Explosivos (ESC/F4)##ExpStop")) this.autoPlacer.Stop();
+                    }
+                    else if (ImGui.SmallButton("▶ Auto-Colocar Explosivos (F4)##ExpStart"))
+                    {
+                        this.autoPlacer.Start(blasts, Core.States.InGameStateObject.CurrentWorldInstance, this.Settings.PlaceExplosiveVk);
+                    }
+
+                    ImGui.SameLine();
+                    ImGui.TextDisabled(this.autoPlacer.Status);
+                }
+
                 var plannedRemnants = 0;
                 var plannedGoodRemnants = 0;
                 var plannedRunic = 0;

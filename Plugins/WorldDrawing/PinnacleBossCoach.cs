@@ -76,6 +76,7 @@ namespace WorldDrawing
             if (this.bossLastPhase.TryGetValue(target.Id, out var prevPhase) && phase > prevPhase)
             {
                 this.bossLastPhase[target.Id] = phase;
+                VoiceCalloutEngine.Speak("boss_phase", $"Fase {phase}!", 1500);
                 _ = System.Threading.Tasks.Task.Run(() =>
                 {
                     try
@@ -156,17 +157,20 @@ namespace WorldDrawing
             {
                 statusText = $"{targetName} [P{phase} {bestHpPct}%] • IMUNE — SEGURE CDs!";
                 borderCol = 0xFF33AAFFu;
+                VoiceCalloutEngine.Speak("boss_invuln", "Imune!", 4000);
             }
             else if (!string.IsNullOrEmpty(mechanic))
             {
                 statusText = $"{targetName} [P{phase} {bestHpPct}%] • {mechanic}";
                 var a = (uint)Math.Clamp(pulse * 255f, 150f, 255f) << 24;
                 borderCol = 0x002222FFu | a;
+                VoiceCalloutEngine.Speak("boss_mech", mechanic.Split('—')[0].Trim(), 3000);
             }
             else if (!string.IsNullOrEmpty(ccWindow))
             {
                 statusText = $"{targetName} [P{phase} {bestHpPct}%] • BURST NOW! ({ccWindow})";
                 borderCol = 0xFF44FF44u;
+                VoiceCalloutEngine.Speak("boss_burst", "Burst agora!", 3500);
             }
             else
             {

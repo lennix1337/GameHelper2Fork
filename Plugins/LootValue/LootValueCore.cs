@@ -129,6 +129,7 @@ namespace LootValue
         private readonly AngeAutoTrader angeAuto = new();
         private readonly BulkMapRoller bulkRoller = new();
         private readonly AutoVendorTrash autoVendor = new();
+        private readonly BuildSnapshotDiff buildSnapshot = new();
         private readonly List<TrashSlotCandidate> cachedTrashSlots = new();
         private readonly List<BulkTargetSlot> cachedBulkMapSlots = new();
         private DateTime nextBulkScanUtc = DateTime.MinValue;
@@ -217,6 +218,7 @@ namespace LootValue
             this.flipLedger.Load(Path.Join(this.DllDirectory, "config", "flips.json"));
             this.angeAuto.Load(Path.Join(this.DllDirectory, "config", "ange_auto_coords.json"));
             this.autoCraft.LoadOrbs(Path.Join(this.DllDirectory, "config", "craft_orbs.json"));
+            this.buildSnapshot.Load(Path.Join(this.DllDirectory, "config", "build_snapshot.json"));
         }
 
         private bool TryMigrateLeagueDefault()
@@ -1337,6 +1339,7 @@ namespace LootValue
             if (this.alertedDropEntityIds.Add(entityId))
             {
                 AlertSound.Play(null, 1500);
+                GameHelper.Utils.VoiceCalloutEngine.Speak("drop_jackpot", "Jackpot!", 2500);
                 this.dropToastText = $"DROP VALIOSO: {label}";
                 this.dropToastUntilMs = Environment.TickCount64 + 5000;
             }
@@ -1938,6 +1941,7 @@ namespace LootValue
                     if (this.prevCompletedOrderCount >= 0 && completedCount > this.prevCompletedOrderCount)
                     {
                         AlertSound.Play(null, 3000);
+                        GameHelper.Utils.VoiceCalloutEngine.Speak("ange_fill", "Ordem Ange pronta!", 3000);
                         this.lastFillToastMs = Environment.TickCount64;
                     }
 
@@ -2437,6 +2441,41 @@ namespace LootValue
                 }
             }
             ImGui.TextDisabled($"Roller: {this.bulkRoller.Status}");
+
+            ImGui.Separator();
+            var voiceOn = GameHelper.Utils.VoiceCalloutEngine.Enabled;
+            if (ImGui.Checkbox("Voice Callouts (Windows TTS)##VcOn", ref voiceOn))
+            {
+                GameHelper.Utils.VoiceCalloutEngine.Enabled = voiceOn;
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Salvar Snapshot Build##BsSave"))
+            {
+                this.buildSnapshot.CaptureAndSave();
+            }
+
+            if (this.buildSnapshot.HasBaseline)
+            {
+                var deltas = this.buildSnapshot.ComputeDeltas();
+                if (deltas.Count == 0)
+                {
+                    ImGui.TextDisabled($"Build vs {this.buildSnapshot.BaselineTimestamp}: idêntica.");
+                }
+                else
+                {
+                    var parts = new List<string>(deltas.Count);
+                    var hasNeg = false;
+                    foreach (var d in deltas)
+                    {
+                        if (d.Delta < 0) hasNeg = true;
+                        parts.Add($"{d.Label} {(d.Delta > 0 ? "+" : "")}{d.Delta}");
+                    }
+
+                    ImGui.TextColored(
+                        hasNeg ? new Vector4(1f, 0.45f, 0.35f, 1f) : new Vector4(0.35f, 1f, 0.45f, 1f),
+                        $"Diff ({this.buildSnapshot.BaselineTimestamp}): {string.Join(" | ", parts)}");
+                }
+            }
 
             ImGui.End();
         }
