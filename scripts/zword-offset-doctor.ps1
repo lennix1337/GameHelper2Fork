@@ -163,6 +163,74 @@ function Resolve-GealLambdaInner {
     return ''
 }
 
+function Get-FilterTableGetters {
+    param([string]$AnchorName = 'FracturedItem')
+    $map = @{}
+    $json = zword find-string $ExePath $AnchorName --limit 5 | ConvertFrom-Json
+    $anchorVa = [uint64]0
+    foreach ($s in $json.strings) {
+        if ($s.text -ne $AnchorName -or -not $s.data_references) { continue }
+        foreach ($dr in $s.data_references) {
+            if ($dr.address -match '^0x[0-9a-fA-F]+$') {
+                $anchorVa = [Convert]::ToUInt64($dr.address, 16)
+                break
+            }
+        }
+        if ($anchorVa -ne 0) { break }
+    }
+    if ($anchorVa -eq 0) { return $map }
+
+    $fs = [System.IO.File]::OpenRead($ExePath)
+    try {
+        $br = [System.IO.BinaryReader]::new($fs)
+        $fs.Position = 0x3c; $peOff = $br.ReadInt32()
+        $fs.Position = $peOff + 6; $numSec = $br.ReadUInt16()
+        $fs.Position = $peOff + 20; $optSize = $br.ReadUInt16()
+        $secOff = $peOff + 24 + $optSize
+        $secs = @()
+        for ($i = 0; $i -lt $numSec; $i++) {
+            $fs.Position = $secOff + $i * 40 + 8
+            $null = $br.ReadUInt32(); $va = $br.ReadUInt32(); $rsize = $br.ReadUInt32(); $ra = $br.ReadUInt32()
+            $secs += [pscustomobject]@{ VA = [uint64]0x140000000 + $va; End = [uint64]0x140000000 + $va + $rsize; RA = $ra }
+        }
+        $vaToOff = {
+            param([uint64]$va)
+            foreach ($sec in $secs) {
+                if ($va -ge $sec.VA -and $va -lt $sec.End) { return $sec.RA + ($va - $sec.VA) }
+            }
+            return -1
+        }
+        for ($delta = -0x400; $delta -le 0x400; $delta += 32) {
+            $entryVa = [uint64]([int64]$anchorVa + $delta)
+            $eo = & $vaToOff $entryVa
+            if ($eo -lt 0) { continue }
+            $fs.Position = $eo
+            $strPtr = $br.ReadUInt64()
+            $null = $br.ReadUInt64()
+            $fn2 = $br.ReadUInt64()
+            if ($strPtr -eq 0 -or $fn2 -eq 0) { continue }
+            $so = & $vaToOff $strPtr
+            if ($so -lt 0) { continue }
+            $fs.Position = $so
+            $sb = [System.Text.StringBuilder]::new()
+            $valid = $true
+            for ($k = 0; $k -lt 64; $k++) {
+                $ch = $br.ReadUInt16()
+                if ($ch -eq 0) { break }
+                if ($ch -lt 32 -or $ch -gt 126) { $valid = $false; break }
+                [void]$sb.Append([char]$ch)
+            }
+            if ($valid -and $sb.Length -gt 0) {
+                $map[$sb.ToString()] = ('0x{0:x}' -f $fn2)
+            }
+        }
+    }
+    finally {
+        $fs.Close()
+    }
+    return $map
+}
+
 function Get-FilterGetterAddr {
     param([string]$Name)
     $json = zword find-string $ExePath $Name --limit 5 | ConvertFrom-Json
@@ -420,6 +488,23 @@ if ($qualAddr) {
     $code = (zword decompile $ExePath $qualAddr --text) -join "`n"
     if ($code -match 'uint8_t\s+pad_10\[8\];\s*uint32_t\s+field_([0-9a-fA-F]+);') { $qualOff = '0x' + $Matches[1] }
 }
+$filterTable = Get-FilterTableGetters -AnchorName 'FracturedItem'
+$corrOff = ''; $idOff = ''; $mirOff = ''
+if ($filterTable.ContainsKey('Corrupted')) {
+    $code = (zword decompile $ExePath $filterTable['Corrupted'] --text) -join "`n"
+    if ($code -match '\+\s*(0x[0-9a-fA-F]+)\)\s*&\s*1') { $corrOff = $Matches[1] }
+}
+if ($filterTable.ContainsKey('Identified')) {
+    $code = (zword decompile $ExePath $filterTable['Identified'] --text) -join "`n"
+    if ($code -match 'uint8_t\s+pad_0\[(0x[0-9a-fA-F]+)\];\s*uint8_t\s+field_([0-9a-fA-F]+);') { $idOff = '0x' + $Matches[2] }
+}
+if ($filterTable.ContainsKey('Mirrored')) {
+    $code = (zword decompile $ExePath $filterTable['Mirrored'] --text) -join "`n"
+    if ($code -match 'uint8_t\*\)\(v1\s*\+\s*(0x[0-9a-fA-F]+)\)') { $mirOff = $Matches[1] }
+}
+Add-OffsetCheck 'Base'    'CorruptedFlags'       'GameOffsets\Objects\Components\Base.cs'                          'CorruptedFlags'       $corrOff
+Add-OffsetCheck 'Mods'    'IsIdentified'         'GameOffsets\Objects\Components\ModsAndObjectMagicProperties.cs' 'IsIdentified'         $idOff
+Add-OffsetCheck 'Mods'    'IsMirrored'           'GameOffsets\Objects\Components\ModsAndObjectMagicProperties.cs' 'IsMirrored'           $mirOff
 Add-OffsetCheck 'Mods'    'FracturedModCount'    'GameOffsets\Objects\Components\ModsAndObjectMagicProperties.cs' 'FracturedModCount'    $fracOff
 Add-OffsetCheck 'Mods'    'ItemLevel'            'GameOffsets\Objects\Components\ModsAndObjectMagicProperties.cs' 'ItemLevel'            $ilvlOff
 Add-OffsetCheck 'Mods'    'UnidentifiedItemTier' 'GameOffsets\Objects\Components\ModsAndObjectMagicProperties.cs' 'UnidentifiedItemTier' $tierOff

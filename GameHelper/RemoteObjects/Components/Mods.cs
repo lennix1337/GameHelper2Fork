@@ -48,6 +48,16 @@ namespace GameHelper.RemoteObjects.Components
         public bool IsFractured => this.FracturedModCount > 0;
 
         /// <summary>
+        ///     Gets whether this item is identified (Mods + 0x90 != 0, or Normal rarity).
+        /// </summary>
+        public bool IsIdentified { get; private set; } = true;
+
+        /// <summary>
+        ///     Gets whether this item is mirrored (Mods + 0x264 != 0, verified via zword).
+        /// </summary>
+        public bool IsMirrored { get; private set; }
+
+        /// <summary>
         ///     Gets the mods and their values of the entity.
         ///     If a mod doesn't have a value, it will be represented by
         ///     <see cref="float.NaN"/>.
@@ -66,6 +76,8 @@ namespace GameHelper.RemoteObjects.Components
             this.ItemLevel = 0;
             this.UnidentifiedItemTier = 0;
             this.FracturedModCount = 0;
+            this.IsIdentified = true;
+            this.IsMirrored = false;
             this.ImplicitMods.Clear();
             this.ExplicitMods.Clear();
             this.EnchantMods.Clear();
@@ -78,7 +90,7 @@ namespace GameHelper.RemoteObjects.Components
         internal override void ToImGui()
         {
             base.ToImGui();
-            ImGui.Text($"Rarity: {this.Rarity} | ilvl: {this.ItemLevel} | UnidTier: {this.UnidentifiedItemTier} | Fractured: {this.FracturedModCount}");
+            ImGui.Text($"Rarity: {this.Rarity} | ilvl: {this.ItemLevel} | UnidTier: {this.UnidentifiedItemTier} | Fractured: {this.FracturedModCount} | Id: {this.IsIdentified} | Mirrored: {this.IsMirrored}");
             ObjectMagicProperties.ModsToImGui("ImplicitMods", this.ImplicitMods);
             ObjectMagicProperties.ModsToImGui("ExplicitMods", this.ExplicitMods);
             ObjectMagicProperties.ModsToImGui("EnchantMods", this.EnchantMods);
@@ -95,6 +107,8 @@ namespace GameHelper.RemoteObjects.Components
             this.ItemLevel = data.ItemLevel;
             this.UnidentifiedItemTier = data.UnidentifiedItemTier;
             this.FracturedModCount = data.Details0.FracturedModCount;
+            this.IsIdentified = this.Rarity == Rarity.Normal || data.Details0.IsIdentified != 0;
+            this.IsMirrored = data.IsMirrored != 0;
 
             if (hasAddressChanged)
             {

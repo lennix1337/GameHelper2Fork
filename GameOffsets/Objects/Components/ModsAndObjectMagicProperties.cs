@@ -11,6 +11,7 @@ namespace GameOffsets.Objects.Components
         [FieldOffset(0x000)] public ModsAndObjectMagicProperties Details0;
         [FieldOffset(0x240)] public uint ItemLevel; // Verified via zword: sub_1425c1610
         [FieldOffset(0x248)] public uint UnidentifiedItemTier; // Verified via zword: sub_1425c2c50
+        [FieldOffset(0x264)] public byte IsMirrored; // Verified via zword: Mirrored getter
     }
 
     [StructLayout(LayoutKind.Explicit, Pack = 1)]
@@ -23,6 +24,7 @@ namespace GameOffsets.Objects.Components
     [StructLayout(LayoutKind.Explicit, Pack = 1)]
     public struct ModsAndObjectMagicProperties
     {
+        [FieldOffset(0x90)] public byte IsIdentified; // Verified via zword: Identified getter
         [FieldOffset(0x92)] public byte FracturedModCount; // Verified via zword: sub_1425c2060
         [FieldOffset(0x94)] public int Rarity;
         [FieldOffset(0xA0)] public AllModsType Mods;

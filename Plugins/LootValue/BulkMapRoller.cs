@@ -82,6 +82,11 @@ namespace LootValue
                         return;
                     }
 
+                    var skippedLocked = 0;
+                    var skippedUnid = 0;
+                    var blockedCount = 0;
+                    string? lastBlockReason = null;
+
                     for (var idx = 0; idx < targets.Count; idx++)
                     {
                         var slot = targets[idx];
@@ -103,15 +108,42 @@ namespace LootValue
                             var item = ItemModHelper.ReadFreshItem(slot.ItemAddress);
                             if (item == null) break;
 
-                            var nextOrb = PickNextOrb(item, orbMap, minMods, vaalT15, dangerousPatternsCsv, out var isReady);
+                            var nextOrb = PickNextOrb(
+                                item,
+                                orbMap,
+                                minMods,
+                                vaalT15,
+                                dangerousPatternsCsv,
+                                out var isReady,
+                                out var isSkippedLocked,
+                                out var isSkippedUnid,
+                                out var blockReason);
                             if (isReady)
                             {
                                 this.ItemsReady++;
                                 break;
                             }
 
+                            if (isSkippedLocked)
+                            {
+                                skippedLocked++;
+                                break;
+                            }
+
+                            if (isSkippedUnid)
+                            {
+                                skippedUnid++;
+                                break;
+                            }
+
                             if (!nextOrb.HasValue)
                             {
+                                if (blockReason != null)
+                                {
+                                    blockedCount++;
+                                    lastBlockReason = blockReason;
+                                }
+
                                 break;
                             }
 
@@ -142,7 +174,13 @@ namespace LootValue
                         }
                     }
 
-                    this.status = $"CONCLUÍDO: {this.ItemsReady}/{targets.Count} prontos | {this.OrbsUsed} orb(s) gastos.";
+                    var sb = new StringBuilder();
+                    sb.Append($"CONCLUÍDO: {this.ItemsReady}/{targets.Count} prontos");
+                    if (skippedLocked > 0) sb.Append($" | {skippedLocked} corr/mirror");
+                    if (skippedUnid > 0) sb.Append($" | {skippedUnid} unid");
+                    if (blockedCount > 0) sb.Append($" | {blockedCount} bloq ({lastBlockReason})");
+                    sb.Append($" | {this.OrbsUsed} orb(s).");
+                    this.status = sb.ToString();
                 }
                 catch (Exception ex)
                 {
@@ -161,21 +199,33 @@ namespace LootValue
             int minMods,
             bool vaalT15,
             string dangerousCsv,
-            out bool isReady)
+            out bool isReady,
+            out bool isSkippedLocked,
+            out bool isSkippedUnid,
+            out string? blockReason)
         {
             isReady = false;
+            isSkippedLocked = false;
+            isSkippedUnid = false;
+            blockReason = null;
             if (!item.TryGetComponent<Mods>(out var mods)) return null;
             var path = item.Path ?? string.Empty;
-            var baseName = item.TryGetComponent<Base>(out var b) ? b.BaseItemName ?? string.Empty : string.Empty;
+            var hasBase = item.TryGetComponent<Base>(out var b);
+            var baseName = hasBase && b != null ? b.BaseItemName ?? string.Empty : string.Empty;
             var isTablet = path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) || baseName.Contains("Tablet", StringComparison.OrdinalIgnoreCase);
             var isWaystone = path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) || baseName.Contains("Waystone", StringComparison.OrdinalIgnoreCase);
             if (!isTablet && !isWaystone) return null;
 
-            var isCorrupted = baseName.Contains("Corrupted", StringComparison.OrdinalIgnoreCase) ||
-                              mods.EnchantMods.Exists(m => m.name != null && m.name.Contains("Corrupt", StringComparison.OrdinalIgnoreCase));
-            if (isCorrupted)
+            var isCorrupted = hasBase && b != null && b.IsCorrupted;
+            if (isCorrupted || mods.IsMirrored)
             {
-                isReady = true;
+                isSkippedLocked = true;
+                return null;
+            }
+
+            if (!mods.IsIdentified && mods.Rarity != Rarity.Normal)
+            {
+                isSkippedUnid = true;
                 return null;
             }
 
@@ -197,20 +247,38 @@ namespace LootValue
                     return null;
                 }
 
-                return mods.Rarity switch
+                (string Name, int X, int Y)? tabOrb = mods.Rarity switch
                 {
                     Rarity.Normal => First(orbs, "Transmute", "Alch"),
                     Rarity.Magic => mods.ExplicitMods.Count < 2 ? First(orbs, "Augment", "Regal") : First(orbs, "Regal"),
                     Rarity.Rare => First(orbs, "Exalt"),
                     _ => null,
                 };
+                if (!tabOrb.HasValue)
+                {
+                    blockReason = mods.Rarity switch
+                    {
+                        Rarity.Normal => "Falta Alch/Transmute",
+                        Rarity.Magic => mods.ExplicitMods.Count < 2 ? "Falta Augment/Regal" : "Falta Regal Orb (Magic->Rare)",
+                        Rarity.Rare => "Falta Exalt Orb",
+                        _ => null,
+                    };
+                }
+
+                return tabOrb;
             }
 
             // Waystone
             var hasDanger = ItemModHelper.GetDangerousWaystoneTag(item, dangerousCsv) != null;
             if (hasDanger)
             {
-                return mods.Rarity == Rarity.Rare ? First(orbs, "Chaos", "Scour") : First(orbs, "Scour", "Chaos");
+                var rerollOrb = mods.Rarity == Rarity.Rare ? First(orbs, "Chaos", "Scour") : First(orbs, "Scour", "Chaos");
+                if (!rerollOrb.HasValue)
+                {
+                    blockReason = "Mod perigoso: falta Chaos/Scour";
+                }
+
+                return rerollOrb;
             }
 
             if (mods.ExplicitMods.Count >= minMods)
@@ -225,20 +293,39 @@ namespace LootValue
                 return null;
             }
 
-            return mods.Rarity switch
+            if (mods.Rarity == Rarity.Normal && minMods >= 3 && !orbs.ContainsKey("Alch") && !orbs.ContainsKey("Regal"))
+            {
+                blockReason = "Falta Alch ou Regal Orb p/ Rare";
+                return null;
+            }
+
+            (string Name, int X, int Y)? wsOrb = mods.Rarity switch
             {
                 Rarity.Normal => First(orbs, "Alch", "Transmute"),
                 Rarity.Magic => mods.ExplicitMods.Count < 2 ? First(orbs, "Augment", "Regal") : First(orbs, "Regal"),
                 Rarity.Rare => First(orbs, "Exalt"),
                 _ => null,
             };
+            if (!wsOrb.HasValue)
+            {
+                blockReason = mods.Rarity switch
+                {
+                    Rarity.Normal => "Falta Alch/Transmute",
+                    Rarity.Magic => mods.ExplicitMods.Count < 2 ? "Falta Augment/Regal" : "Falta Regal Orb (Magic->Rare)",
+                    Rarity.Rare => "Falta Exalt Orb",
+                    _ => null,
+                };
+            }
+
+            return wsOrb;
         }
 
         private static string BuildModSig(Item item)
         {
             if (!item.TryGetComponent<Mods>(out var mods)) return string.Empty;
+            var isCorrupted = item.TryGetComponent<Base>(out var b) && b.IsCorrupted;
             var sb = new StringBuilder(96);
-            sb.Append((int)mods.Rarity).Append('|').Append(mods.EnchantMods.Count).Append('|');
+            sb.Append((int)mods.Rarity).Append('|').Append(isCorrupted ? 'C' : 'N').Append('|').Append(mods.EnchantMods.Count).Append('|');
             foreach (var (n, v) in mods.ExplicitMods)
             {
                 sb.Append(n).Append(':').Append(v.value0).Append(';');

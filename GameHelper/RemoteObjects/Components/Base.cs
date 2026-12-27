@@ -40,6 +40,26 @@ namespace GameHelper.RemoteObjects.Components
         public string InternalName { get; private set; } = string.Empty;
 
         /// <summary>
+        ///     Gets whether this item is corrupted (Base + 0xC7 bit 0x01, verified via zword).
+        /// </summary>
+        public bool IsCorrupted { get; private set; }
+
+        /// <summary>
+        ///     Gets whether this item is twice corrupted (Base + 0xC7 bit 0x40, verified via zword).
+        /// </summary>
+        public bool IsTwiceCorrupted { get; private set; }
+
+        /// <inheritdoc />
+        protected override void CleanUpData()
+        {
+            base.CleanUpData();
+            this.BaseItemName = string.Empty;
+            this.InternalName = string.Empty;
+            this.IsCorrupted = false;
+            this.IsTwiceCorrupted = false;
+        }
+
+        /// <summary>
         ///     Converts the <see cref="Base" /> class data to ImGui.
         /// </summary>
         internal override void ToImGui()
@@ -47,6 +67,7 @@ namespace GameHelper.RemoteObjects.Components
             base.ToImGui();
             ImGui.Text($"Base Item Name: {this.BaseItemName}");
             ImGui.Text($"Internal Name: {this.InternalName}");
+            ImGui.Text($"Corrupted: {this.IsCorrupted} | TwiceCorrupted: {this.IsTwiceCorrupted}");
         }
 
         /// <inheritdoc />
@@ -55,6 +76,8 @@ namespace GameHelper.RemoteObjects.Components
             var reader = Core.Process.Handle;
             var data = reader.ReadMemory<BaseOffsets>(this.Address);
             this.OwnerEntityAddress = data.Header.EntityPtr;
+            this.IsCorrupted = (data.CorruptedFlags & 0x01) != 0;
+            this.IsTwiceCorrupted = (data.CorruptedFlags & 0x40) != 0;
 
             this.BaseItemName = string.Empty;
             if (data.DisplayNameRowPtr != IntPtr.Zero)

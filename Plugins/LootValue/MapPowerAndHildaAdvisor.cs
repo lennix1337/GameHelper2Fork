@@ -57,7 +57,8 @@ namespace LootValue
             }
 
             var path = item.Path ?? string.Empty;
-            var baseName = item.TryGetComponent<Base>(out var b) ? b.BaseItemName ?? string.Empty : string.Empty;
+            var hasBase = item.TryGetComponent<Base>(out var b);
+            var baseName = hasBase && b != null ? b.BaseItemName ?? string.Empty : string.Empty;
             if (!path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) &&
                 !baseName.Contains("Waystone", StringComparison.OrdinalIgnoreCase))
             {
@@ -85,24 +86,52 @@ namespace LootValue
 
             var basePower = tier >= 16 ? 7200f : tier == 15 ? 6000f : 5000f;
             var estPower = basePower + (modCount * 220f) + (waystoneDropPct * 8f) + (rarityPct * 6f) + (packPct * 12f);
-            var isCorrupted = baseName.Contains("Corrupted", StringComparison.OrdinalIgnoreCase) ||
-                              mods.EnchantMods.Exists(m => m.name != null && m.name.Contains("Corrupt", StringComparison.OrdinalIgnoreCase));
+            var isCorrupted = hasBase && b != null && b.IsCorrupted;
+            var isMirrored = mods.IsMirrored;
+            var isUnidentified = !mods.IsIdentified && mods.Rarity != Rarity.Normal;
+
+            if (isUnidentified)
+            {
+                return ("UNID", 0xFFBBBBFFu, 0xCC9999FFu);
+            }
 
             if (tier >= 16)
             {
-                return ($"T16 PWR ~{estPower / 1000f:0.1}k", 0xFF00D7FFu, 0xCC00D7FFu);
+                return isCorrupted
+                    ? ($"T16 CORR ({modCount}m)", 0xFF00D7FFu, 0xCC00D7FFu)
+                    : ($"T16 PWR ~{estPower / 1000f:0.1}k", 0xFF00D7FFu, 0xCC00D7FFu);
+            }
+
+            if (isCorrupted)
+            {
+                return ($"CORRUPT ({modCount}m)", 0xFF5566FFu, 0xCC4455FFu);
+            }
+
+            if (isMirrored)
+            {
+                return ($"MIRROR ({modCount}m)", 0xFFDD88FFu, 0xCCBB66FFu);
             }
 
             if (tier == 15)
             {
-                if (!isCorrupted && modCount >= 5)
+                if (modCount >= 5)
                 {
-                    return ("VAAL -> T16!", 0xFF33EEFFu, 0xCC33EEFFu);
+                    return ($"VAAL->T16 ({modCount}m)", 0xFF33EEFFu, 0xCC33EEFFu);
                 }
 
-                if (!isCorrupted && modCount < 5 && mods.Rarity != Rarity.Unique)
+                if (mods.Rarity == Rarity.Normal)
                 {
-                    return ($"ALCH/EX ({modCount}m)", 0xFFFFAA44u, 0xCCFFAA44u);
+                    return ("ALCH (0m)", 0xFFFFAA44u, 0xCCFFAA44u);
+                }
+
+                if (mods.Rarity == Rarity.Magic)
+                {
+                    return (modCount < 2 ? $"AUG ({modCount}m)" : "REGAL (2m)", 0xFFFFAA44u, 0xCCFFAA44u);
+                }
+
+                if (mods.Rarity == Rarity.Rare)
+                {
+                    return ($"EX ({modCount}m)", 0xFFFFAA44u, 0xCCFFAA44u);
                 }
 
                 return ($"T15 ~{estPower / 1000f:0.1}k", 0xFF88FF88u, 0xCC88FF88u);

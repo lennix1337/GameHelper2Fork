@@ -2334,12 +2334,19 @@ namespace LootValue
             var baseName = item.TryGetComponent<Base>(out var b) ? b.BaseItemName ?? string.Empty : string.Empty;
             var path = item.Path ?? string.Empty;
             var probe = baseName + " " + path;
-            if (probe.Contains("Transmutation", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Transmute";
-            if (probe.Contains("Augmentation", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Augment";
-            if (probe.Contains("Regal", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Regal";
-            if (probe.Contains("Exalted", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Exalt";
+            if (probe.Contains("Shard", StringComparison.OrdinalIgnoreCase) ||
+                probe.Contains("Greater", StringComparison.OrdinalIgnoreCase) ||
+                probe.Contains("Perfect", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+
+            if (probe.Contains("Transmutation", StringComparison.OrdinalIgnoreCase)) return "Transmute";
+            if (probe.Contains("Augmentation", StringComparison.OrdinalIgnoreCase)) return "Augment";
+            if (probe.Contains("Regal", StringComparison.OrdinalIgnoreCase)) return "Regal";
+            if (probe.Contains("Exalted", StringComparison.OrdinalIgnoreCase)) return "Exalt";
             if (probe.Contains("Chaos Orb", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyChaos", StringComparison.OrdinalIgnoreCase)) return "Chaos";
-            if (probe.Contains("Alchemy", StringComparison.OrdinalIgnoreCase) && !probe.Contains("Shard", StringComparison.OrdinalIgnoreCase)) return "Alch";
+            if (probe.Contains("Alchemy", StringComparison.OrdinalIgnoreCase)) return "Alch";
             if (probe.Contains("Scouring", StringComparison.OrdinalIgnoreCase)) return "Scour";
             if (probe.Contains("Vaal Orb", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyVaal", StringComparison.OrdinalIgnoreCase)) return "Vaal";
             return null;
@@ -2672,7 +2679,19 @@ namespace LootValue
                     borderColor = classifiedBorderColor;
                 }
 
-                if (valueText.Length == 0 && badgeText == null) continue;
+                var isBulkCandidate = MatchCraftingOrbKey(item) != null;
+                if (!isBulkCandidate)
+                {
+                    var itemPath = item.Path ?? string.Empty;
+                    var itemBase = item.TryGetComponent<Base>(out var itemBaseComp) ? itemBaseComp.BaseItemName ?? string.Empty : string.Empty;
+                    isBulkCandidate =
+                        itemPath.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
+                        itemBase.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
+                        itemPath.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
+                        itemBase.Contains("Tablet", StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (valueText.Length == 0 && badgeText == null && !isBulkCandidate) continue;
 
                 slots.Add(new SlotInfo(itemAddress, position, size, valueText, selectedScroll, valueEx, badgeText, badgeColor, borderColor));
             }
