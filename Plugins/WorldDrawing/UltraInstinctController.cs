@@ -105,8 +105,7 @@ namespace WorldDrawing
 
         public void TryTriggerAutoDodge(Vector2 safeSpotScreen, string reason, string detail, WorldDrawingSettings settings)
         {
-            if (!settings.EnableUltraInstinct ||
-                !settings.AutoSteerDodge ||
+            if (!settings.AutoSteerDodge ||
                 Core.GHSettings.ReadOnlyMode ||
                 !Core.Process.Foreground ||
                 safeSpotScreen == Vector2.Zero)
@@ -174,8 +173,7 @@ namespace WorldDrawing
 
         public void TryTriggerBurstSync(string reasonTag, WorldDrawingSettings settings)
         {
-            if (!settings.EnableUltraInstinct ||
-                !settings.AutoBurstSync ||
+            if (!settings.AutoBurstSync ||
                 Core.GHSettings.ReadOnlyMode ||
                 !Core.Process.Foreground)
             {

@@ -135,7 +135,7 @@ namespace WorldDrawing
         /// <summary>
         ///     Automatically trigger Burst/Warcry key when a nearby Unique/Pinnacle boss enters Stun/Freeze/Electrocute/Armour Break.
         /// </summary>
-        public bool AutoBurstSync = true;
+        public bool AutoBurstSync = false;
 
         /// <summary>Allow Ultra-Instinct to auto-dodge Unique Boss heavy slams/cones.</summary>
         public bool UltraInstinctDodgeOnUniqueBoss = true;

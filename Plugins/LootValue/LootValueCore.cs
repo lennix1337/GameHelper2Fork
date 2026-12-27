@@ -415,7 +415,35 @@ namespace LootValue
             ImGui.Checkbox("63-Notable Jewel Socket & Time-Lost Optimizer", ref this.Settings.ShowJewelSocketOptimizer);
             ImGui.Checkbox("Async Merchant Tab Undercut & Sniper Radar", ref this.Settings.ShowMerchantTabRadar);
             ImGui.Checkbox("In-Game Mini-PoB Hover Delta (EHP / Caps / Spirit)", ref this.Settings.ShowMiniPobHover);
-            ImGui.Checkbox("Bulk Waystone/Tablet Auto-Roller + Safe Auto-Vendor", ref this.Settings.ShowBulkAutomationPanel);
+            if (ImGui.CollapsingHeader("Automacoes (Ligar / Desligar)##LvAutoToggle", ImGuiTreeNodeFlags.DefaultOpen))
+            {
+                ImGui.Checkbox("Painel flutuante Bulk Tools (Stash/Inventario)##CfgBulkShow", ref this.Settings.ShowBulkAutomationPanel);
+                if (ImGui.Checkbox("Bulk Waystone/Tablet Roller (Hotkey F3)##CfgBrEn", ref this.Settings.EnableBulkRoller) && !this.Settings.EnableBulkRoller)
+                {
+                    this.bulkRoller.Stop();
+                }
+
+                if (ImGui.Checkbox("Auto-Vendor / Disenchant Lixo (Hotkey F6)##CfgAvEn", ref this.Settings.EnableAutoVendor) && !this.Settings.EnableAutoVendor)
+                {
+                    this.autoVendor.Stop();
+                }
+
+                if (ImGui.Checkbox("Auto-Craft 60Hz (Hotkey F8 no Craft Coach)##CfgAcEn", ref this.Settings.EnableAutoCraft) && !this.Settings.EnableAutoCraft)
+                {
+                    this.autoCraft.Stop();
+                }
+
+                if (ImGui.Checkbox("Ange Auto-Trader / Market Maker (Hotkey F9)##CfgAnEn", ref this.Settings.EnableAngeAutoTrader) && !this.Settings.EnableAngeAutoTrader)
+                {
+                    this.angeAuto.Stop();
+                }
+
+                if (ImGui.Checkbox("Voice Callouts (Windows TTS)##CfgVc", ref this.Settings.EnableVoiceCallouts))
+                {
+                    GameHelper.Utils.VoiceCalloutEngine.Enabled = this.Settings.EnableVoiceCallouts;
+                }
+            }
+
             var safeHkLabels = new[] { "F2", "F3", "F4", "F6", "F7", "F8", "Insert", "Home", "End" };
             var safeHkValues = new[] { VK.F2, VK.F3, VK.F4, VK.F6, VK.F7, VK.F8, VK.INSERT, VK.HOME, VK.END };
             if (ImGui.CollapsingHeader("Bulk Waystone/Tablet Roller (Config)##CfgBulk"))
@@ -489,10 +517,6 @@ namespace LootValue
                     this.autoCraft.ExaltMinScore = this.Settings.AutoCraftExaltMinScore;
             }
 
-            if (ImGui.Checkbox("Voice Callouts (Windows TTS)##CfgVc", ref this.Settings.EnableVoiceCallouts))
-            {
-                GameHelper.Utils.VoiceCalloutEngine.Enabled = this.Settings.EnableVoiceCallouts;
-            }
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
@@ -787,7 +811,7 @@ namespace LootValue
                 }
             }
 
-            if (gameFocused && this.craftCoachOpen && Utils.IsKeyPressedAndNotTimeout(VK.F8, 350))
+            if (this.Settings.EnableAutoCraft && gameFocused && this.craftCoachOpen && Utils.IsKeyPressedAndNotTimeout(VK.F8, 350))
             {
                 if (this.autoCraft.IsRunning) this.autoCraft.Stop();
                 else this.autoCraft.Start(
@@ -797,7 +821,7 @@ namespace LootValue
                     addr => this.craftCoachItemAddr = addr);
             }
 
-            if (gameFocused && Utils.IsKeyPressedAndNotTimeout(VK.F9, 400))
+            if (this.Settings.EnableAngeAutoTrader && gameFocused && Utils.IsKeyPressedAndNotTimeout(VK.F9, 400))
             {
                 if (this.angeAuto.IsRunning) this.angeAuto.Stop();
                 else this.angeAuto.Start(
@@ -2577,12 +2601,12 @@ namespace LootValue
                 RefreshBulkTargets();
             }
 
-            if (rightAddress != IntPtr.Zero && this.autoVendor.ShowTrashPreview)
+            if (this.Settings.EnableAutoVendor && rightAddress != IntPtr.Zero && this.autoVendor.ShowTrashPreview)
             {
                 this.autoVendor.DrawPreview(this.cachedTrashSlots);
             }
 
-            if (Utils.IsKeyPressedAndNotTimeout(this.Settings.VendorHotKey, 400))
+            if (this.Settings.EnableAutoVendor && Utils.IsKeyPressedAndNotTimeout(this.Settings.VendorHotKey, 400))
             {
                 if (this.autoVendor.IsRunning) this.autoVendor.Stop();
                 else
@@ -2592,7 +2616,7 @@ namespace LootValue
                 }
             }
 
-            if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(this.Settings.BulkRollerHotKey, 400))
+            if (this.Settings.EnableBulkRoller && !Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(this.Settings.BulkRollerHotKey, 400))
             {
                 if (this.bulkRoller.IsRunning)
                 {
@@ -2620,85 +2644,99 @@ namespace LootValue
                 return;
             }
 
-            ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), $"Auto-Vendor Lixo ({this.cachedTrashSlots.Count} itens) | Bezier Human-Like");
-            ImGui.Checkbox("Preview LIXO##AvPrev", ref this.autoVendor.ShowTrashPreview);
-            ImGui.SameLine();
-            ImGui.Checkbox("Proteger 2 col.##AvCol", ref this.autoVendor.ProtectFirst2Columns);
-            ImGui.SetNextItemWidth(70f);
-            ImGui.DragFloat("Proteger >= ex##AvMin", ref this.autoVendor.ProtectMinValueEx, 0.5f, 0.5f, 50f, "%.1f");
-            if (!Core.GHSettings.ReadOnlyMode)
+            if (this.Settings.EnableAutoVendor)
             {
+                ImGui.TextColored(new Vector4(0.35f, 0.9f, 1f, 1f), $"Auto-Vendor Lixo ({this.cachedTrashSlots.Count} itens) | Bezier Human-Like");
+                ImGui.Checkbox("Preview LIXO##AvPrev", ref this.autoVendor.ShowTrashPreview);
                 ImGui.SameLine();
-                if (this.autoVendor.IsRunning)
+                ImGui.Checkbox("Proteger 2 col.##AvCol", ref this.autoVendor.ProtectFirst2Columns);
+                ImGui.SetNextItemWidth(70f);
+                ImGui.DragFloat("Proteger >= ex##AvMin", ref this.autoVendor.ProtectMinValueEx, 0.5f, 0.5f, 50f, "%.1f");
+                if (!Core.GHSettings.ReadOnlyMode)
                 {
-                    if (ImGui.SmallButton("Parar (ESC)##AvStop")) this.autoVendor.Stop();
+                    ImGui.SameLine();
+                    if (this.autoVendor.IsRunning)
+                    {
+                        if (ImGui.SmallButton("Parar (ESC)##AvStop")) this.autoVendor.Stop();
+                    }
+                    else if (ImGui.SmallButton($"Vender/Desencantar ({this.Settings.VendorHotKey})##AvStart"))
+                    {
+                        RefreshBulkTargets();
+                        this.autoVendor.Start(this.cachedTrashSlots);
+                    }
                 }
-                else if (ImGui.SmallButton($"Vender/Desencantar ({this.Settings.VendorHotKey})##AvStart"))
+                ImGui.TextDisabled($"Vendor: {this.autoVendor.Status}");
+                ImGui.Separator();
+            }
+            else
+            {
+                ImGui.TextDisabled("Auto-Vendor Lixo: DESLIGADO (F12 -> LootValue)");
+            }
+
+            if (this.Settings.EnableBulkRoller)
+            {
+                ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [{this.Settings.BulkRollerHotKey}]");
+                var mergedOrbs = this.autoCraft.GetOrbSlotsSnapshot();
+                foreach (var (k, v) in this.autoDetectedOrbs) mergedOrbs[k] = v;
+                var keyCheckOrbs = new[] { "Wisdom", "Alch", "Exalt", "Chaos", "Vaal" };
+                for (var oi = 0; oi < keyCheckOrbs.Length; oi++)
                 {
-                    RefreshBulkTargets();
-                    this.autoVendor.Start(this.cachedTrashSlots);
+                    if (oi > 0) ImGui.SameLine(0f, 8f);
+                    var ok = mergedOrbs.ContainsKey(keyCheckOrbs[oi]);
+                    ImGui.TextColored(ok ? new Vector4(0.35f, 1f, 0.45f, 1f) : new Vector4(0.55f, 0.55f, 0.55f, 0.8f), ok ? $"{keyCheckOrbs[oi]} OK" : $"{keyCheckOrbs[oi]} -");
                 }
-            }
-            ImGui.TextDisabled($"Vendor: {this.autoVendor.Status}");
 
-            ImGui.Separator();
-            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [{this.Settings.BulkRollerHotKey}]");
-            var mergedOrbs = this.autoCraft.GetOrbSlotsSnapshot();
-            foreach (var (k, v) in this.autoDetectedOrbs) mergedOrbs[k] = v;
-            var keyCheckOrbs = new[] { "Wisdom", "Alch", "Exalt", "Chaos", "Vaal" };
-            for (var oi = 0; oi < keyCheckOrbs.Length; oi++)
-            {
-                if (oi > 0) ImGui.SameLine(0f, 8f);
-                var ok = mergedOrbs.ContainsKey(keyCheckOrbs[oi]);
-                ImGui.TextColored(ok ? new Vector4(0.35f, 1f, 0.45f, 1f) : new Vector4(0.55f, 0.55f, 0.55f, 0.8f), ok ? $"{keyCheckOrbs[oi]} OK" : $"{keyCheckOrbs[oi]} -");
-            }
-
-            ImGui.SetNextItemWidth(46f);
-            if (ImGui.DragInt("Min Tier##BrTier", ref this.bulkRoller.MinWaystoneTier, 0.2f, 1, 16))
-            {
-                this.nextBulkScanUtc = DateTime.MinValue;
-            }
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(46f);
-            ImGui.DragInt("Min Mods##BrMin", ref this.bulkRoller.MinWaystoneMods, 0.2f, 2, 6);
-            ImGui.SameLine();
-            ImGui.SetNextItemWidth(56f);
-            ImGui.DragInt("Max Orbs##BrOrbs", ref this.bulkRoller.MaxTotalOrbs, 1f, 1, 500);
-
-            ImGui.Checkbox("Vaal T15->T16##BrVaal", ref this.bulkRoller.VaalT15ToT16);
-            ImGui.SameLine();
-            if (ImGui.Checkbox("Tablets##BrTab", ref this.bulkRoller.IncludeTablets))
-            {
-                this.nextBulkScanUtc = DateTime.MinValue;
-            }
-            ImGui.SameLine();
-            ImGui.Checkbox("Rerolar Perigosos##BrDng", ref this.bulkRoller.RerollDangerousMods);
-
-            if (!Core.GHSettings.ReadOnlyMode)
-            {
-                if (this.bulkRoller.IsRunning)
+                ImGui.SetNextItemWidth(46f);
+                if (ImGui.DragInt("Min Tier##BrTier", ref this.bulkRoller.MinWaystoneTier, 0.2f, 1, 16))
                 {
-                    if (ImGui.SmallButton($"Parar ({this.Settings.BulkRollerHotKey}/ESC)##BrStop")) this.bulkRoller.Stop();
+                    this.nextBulkScanUtc = DateTime.MinValue;
                 }
-                else if (ImGui.SmallButton($"Rolar Mapas ({this.Settings.BulkRollerHotKey})##BrStart"))
-                {
-                    RefreshBulkTargets();
-                    var startOrbs = this.autoCraft.GetOrbSlotsSnapshot();
-                    foreach (var (k, v) in this.autoDetectedOrbs) startOrbs[k] = v;
-                    this.bulkRoller.Start(
-                        this.cachedBulkMapSlots,
-                        startOrbs,
-                        this.Settings.DangerousMapModPatterns,
-                        this.ResolveLiveItemAddressAt);
-                }
-            }
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(46f);
+                ImGui.DragInt("Min Mods##BrMin", ref this.bulkRoller.MinWaystoneMods, 0.2f, 2, 6);
+                ImGui.SameLine();
+                ImGui.SetNextItemWidth(56f);
+                ImGui.DragInt("Max Orbs##BrOrbs", ref this.bulkRoller.MaxTotalOrbs, 1f, 1, 500);
 
-            if (this.bulkRoller.IsRunning && this.bulkRoller.TotalTargets > 0)
-            {
-                var frac = Math.Clamp((float)this.bulkRoller.ProcessedTargets / this.bulkRoller.TotalTargets, 0f, 1f);
-                ImGui.ProgressBar(frac, new Vector2(-1f, 14f), $"{this.bulkRoller.ProcessedTargets}/{this.bulkRoller.TotalTargets} | {this.bulkRoller.OrbsUsed} orbs");
+                ImGui.Checkbox("Vaal T15->T16##BrVaal", ref this.bulkRoller.VaalT15ToT16);
+                ImGui.SameLine();
+                if (ImGui.Checkbox("Tablets##BrTab", ref this.bulkRoller.IncludeTablets))
+                {
+                    this.nextBulkScanUtc = DateTime.MinValue;
+                }
+                ImGui.SameLine();
+                ImGui.Checkbox("Rerolar Perigosos##BrDng", ref this.bulkRoller.RerollDangerousMods);
+
+                if (!Core.GHSettings.ReadOnlyMode)
+                {
+                    if (this.bulkRoller.IsRunning)
+                    {
+                        if (ImGui.SmallButton($"Parar ({this.Settings.BulkRollerHotKey}/ESC)##BrStop")) this.bulkRoller.Stop();
+                    }
+                    else if (ImGui.SmallButton($"Rolar Mapas ({this.Settings.BulkRollerHotKey})##BrStart"))
+                    {
+                        RefreshBulkTargets();
+                        var startOrbs = this.autoCraft.GetOrbSlotsSnapshot();
+                        foreach (var (k, v) in this.autoDetectedOrbs) startOrbs[k] = v;
+                        this.bulkRoller.Start(
+                            this.cachedBulkMapSlots,
+                            startOrbs,
+                            this.Settings.DangerousMapModPatterns,
+                            this.ResolveLiveItemAddressAt);
+                    }
+                }
+
+                if (this.bulkRoller.IsRunning && this.bulkRoller.TotalTargets > 0)
+                {
+                    var frac = Math.Clamp((float)this.bulkRoller.ProcessedTargets / this.bulkRoller.TotalTargets, 0f, 1f);
+                    ImGui.ProgressBar(frac, new Vector2(-1f, 14f), $"{this.bulkRoller.ProcessedTargets}/{this.bulkRoller.TotalTargets} | {this.bulkRoller.OrbsUsed} orbs");
+                }
+                ImGui.TextDisabled($"Roller: {this.bulkRoller.Status}");
             }
-            ImGui.TextDisabled($"Roller: {this.bulkRoller.Status}");
+            else
+            {
+                ImGui.TextDisabled("Bulk Waystone/Tablet Roller: DESLIGADO (F12 -> LootValue)");
+            }
 
             ImGui.Separator();
             var voiceOn = GameHelper.Utils.VoiceCalloutEngine.Enabled;

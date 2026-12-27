@@ -79,6 +79,18 @@ namespace LootValue
         /// <summary>Show the Bulk Waystone/Tablet Auto-Roller &amp; Safe Auto-Vendor Trash Dumper window when Stash/Inventory is open.</summary>
         public bool ShowBulkAutomationPanel = true;
 
+        /// <summary>Enable Bulk Waystone/Tablet Roller automation (F3 / Bulk Tools button).</summary>
+        public bool EnableBulkRoller = true;
+
+        /// <summary>Enable Auto-Vendor / Disenchant Trash automation (F6 / Bulk Tools button).</summary>
+        public bool EnableAutoVendor = true;
+
+        /// <summary>Enable Auto-Craft 60Hz automation (F8 inside Craft Coach).</summary>
+        public bool EnableAutoCraft = true;
+
+        /// <summary>Enable Ange Auto-Trader / Market Maker automation (F9).</summary>
+        public bool EnableAngeAutoTrader = true;
+
         /// <summary>Highlight valuable Expedition Logbooks (boss / faction / juice score) on ground and in stash.</summary>
         public bool HighlightGoodLogbooks = true;
 
