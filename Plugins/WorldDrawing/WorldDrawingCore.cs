@@ -107,6 +107,7 @@ namespace WorldDrawing
             ImGui.Checkbox("Show Tactical Combat HUD (DPS / Guard / Boss TTK)", ref this.Settings.ShowCombatHud);
             ImGui.Checkbox("Show overhead Rare mod tags", ref this.Settings.ShowRareModTags);
             ImGui.Checkbox("Show Combo WeakAura pill under character", ref this.Settings.ShowComboWeakAura);
+            ImGui.Checkbox("Show exact GroundEffect hitboxes (zword radius)", ref this.Settings.ShowGroundEffectHitboxes);
             ImGui.TextDisabled($"Frame time: last={this.lastDrawMs:0.00} ms | peak={this.peakDrawMs:0.00} ms");
             if (ImGui.SmallButton("Reset perf peak##WdPerf"))
             {
@@ -253,6 +254,33 @@ namespace WorldDrawing
                         {
                             draw.AddText(entityScreen - new Vector2(28f, 8f), 0xFFFFFFFFu, $"!HAZ {ageSec:0.0}s");
                         }
+                    }
+
+                    continue;
+                }
+
+                if (this.Settings.ShowGroundEffectHitboxes &&
+                    entity.EntityState != EntityStates.MonsterFriendly &&
+                    !(entity.TryGetComponent<Positioned>(out var gePos) && gePos.IsFriendly) &&
+                    entity.TryGetComponent<GroundEffect>(out var ge) &&
+                    ge.IsActiveEffect)
+                {
+                    var geRadiusGrid = ge.RadiusGrid;
+                    this.activeDangerZones.Add((entityGrid, geRadiusGrid));
+                    if (entityScreen != Vector2.Zero)
+                    {
+                        var edgeWorld = new StdTuple3D<float>
+                        {
+                            X = (entityGrid.X + geRadiusGrid) * worldToGrid,
+                            Y = entityGrid.Y * worldToGrid,
+                            Z = 0f,
+                        };
+                        var edgeScreen = world.WorldToScreen(edgeWorld, render.TerrainHeight);
+                        var pxRadius = edgeScreen != Vector2.Zero
+                            ? Math.Clamp(Vector2.Distance(entityScreen, edgeScreen), 16f, 220f)
+                            : 38f;
+                        draw.AddCircleFilled(entityScreen, pxRadius, 0x26BB33FFu);
+                        draw.AddCircle(entityScreen, pxRadius, 0xC8CC44FFu, 28, 2.0f);
                     }
 
                     continue;

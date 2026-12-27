@@ -174,6 +174,27 @@ foreach ($fn in $atlasFuncs) {
 Add-Check 'AtlasMapNode' 'RawStatus'    '0x357' $atlasStatus
 Add-Check 'AtlasMapNode' 'SanctifyFlag' '0x35d' $atlasSanctify
 
+# 6. GroundEffect (BaseRadius = 0x68, IsDisabled = 0x80, IsActive = 0x82)
+$geJson = zword find-string $ExePath 'GroundEffect' --limit 25 | ConvertFrom-Json
+$geRadius = ''; $geDisabled = ''; $geActive = ''
+foreach ($s in $geJson.strings) {
+    if ($s.text -ne 'GroundEffect' -or -not $s.functions) { continue }
+    foreach ($fn in $s.functions) {
+        if ($fn.address -ne '0x141dd3030' -and $fn.address -ne '0x141e81db0') { continue }
+        $code = (zword decompile $ExePath $fn.address --text) -join "`n"
+        if (-not $geRadius -and $code -match 'v6,\s*\*\(uint32_t\*\)\(v6\s*\+\s*(0x[0-9a-fA-F]+)\)\)') {
+            $geRadius = $Matches[1]
+        }
+        if (-not $geDisabled -and $code -match 'v6\[(0x[0-9a-fA-F]+)\]\s*==\s*0\s*&&\s*v6\[(0x[0-9a-fA-F]+)\]\s*!=\s*0') {
+            $geDisabled = $Matches[1]
+            $geActive = $Matches[2]
+        }
+    }
+}
+Add-Check 'GroundEffect' 'BaseRadius' '0x68' $geRadius
+Add-Check 'GroundEffect' 'IsDisabled' '0x80' $geDisabled
+Add-Check 'GroundEffect' 'IsActive'   '0x82' $geActive
+
 Write-Host ""
 $results | Format-Table -AutoSize | Out-String | Write-Host
 

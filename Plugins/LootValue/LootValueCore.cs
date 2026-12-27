@@ -77,6 +77,10 @@ namespace LootValue
         private readonly HashSet<string> groundTagNames = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, (string Tag, uint Color)> groundSpecialTags = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<(uint EntityId, Render Render, string Label, double ValueEx)> cachedOffScreenDrops = new();
+        private readonly HashSet<uint> alertedDropEntityIds = new();
+        private string lastDropAlertAreaHash = string.Empty;
+        private string dropToastText = string.Empty;
+        private long dropToastUntilMs;
         private readonly Dictionary<string, long> ownedAlvaStacks = new(StringComparer.OrdinalIgnoreCase);
         private readonly FlipLedger flipLedger = new();
         private string copiedToastText = string.Empty;
@@ -248,6 +252,7 @@ namespace LootValue
             this.groundTagNames.Clear();
             this.groundSpecialTags.Clear();
             this.cachedOffScreenDrops.Clear();
+            this.alertedDropEntityIds.Clear();
             this.ownedAlvaStacks.Clear();
             this.isAlvaExchangeOpen = false;
             this.cachedRitualPlan = null;
@@ -311,6 +316,7 @@ namespace LootValue
             ImGui.Checkbox("Highlight good Expedition Logbooks (S/A/B-LOG)", ref this.Settings.HighlightGoodLogbooks);
             ImGui.Checkbox("Zen Mode (auto-hide low-value clutter in heavy combat)", ref Core.GHSettings.ZenModeAutoDeclutter);
             ImGui.Checkbox("Off-screen valuable drop arrows", ref this.Settings.ShowOffScreenLootArrows);
+            ImGui.Checkbox("Play sound + toast on valuable drop (>= HighlightMinEx)", ref this.Settings.PlaySoundOnValuableDrop);
             ImGui.Checkbox("Instant Trade Price-Check (Alt+D)", ref this.Settings.EnableTradePriceCheck);
             ImGui.Checkbox("Highlight valuable Chance/Craft bases", ref this.Settings.HighlightValuableBases);
             if (this.Settings.HighlightValuableBases)
@@ -606,6 +612,11 @@ namespace LootValue
                 this.DrawAngeFillToast();
             }
 
+            if (this.dropToastUntilMs > 0 && Environment.TickCount64 < this.dropToastUntilMs && !string.IsNullOrEmpty(this.dropToastText))
+            {
+                this.DrawValuableDropToast();
+            }
+
             if (gameFocused)
             {
                 this.DrawRuneshapePrices();
@@ -648,6 +659,7 @@ namespace LootValue
                     if (highlight)
                     {
                         this.cachedOffScreenDrops.Add((entity.Id, render, priceLabel, valueEx));
+                        this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, priceLabel);
                     }
                 }
                 else if (this.Settings.HighlightGoodTablets && ItemModHelper.GetTabletHighlightTag(item) is string tabletTag)
@@ -946,6 +958,7 @@ namespace LootValue
                     dropEx >= this.Settings.HighlightMinEx)
                 {
                     this.cachedOffScreenDrops.Add((entity.Id, dropRender, dropLabel, dropEx));
+                    this.TryTriggerValuableDropAlert(area.AreaHash, entity.Id, dropLabel);
                 }
 
                 if (item.TryGetComponent<Base>(out var baseComp) && !string.IsNullOrWhiteSpace(baseComp.BaseItemName))
@@ -1186,6 +1199,46 @@ namespace LootValue
             var profit = high - low;
             var spreadPct = (profit / low) * 100.0;
             return (low, high, profit, spreadPct);
+        }
+
+        private void TryTriggerValuableDropAlert(string areaHash, uint entityId, string label)
+        {
+            if (!this.Settings.PlaySoundOnValuableDrop)
+            {
+                return;
+            }
+
+            if (!string.Equals(this.lastDropAlertAreaHash, areaHash, StringComparison.Ordinal))
+            {
+                this.lastDropAlertAreaHash = areaHash ?? string.Empty;
+                this.alertedDropEntityIds.Clear();
+            }
+
+            if (this.alertedDropEntityIds.Add(entityId))
+            {
+                AlertSound.Play(null, 1500);
+                this.dropToastText = $"DROP VALIOSO: {label}";
+                this.dropToastUntilMs = Environment.TickCount64 + 5000;
+            }
+        }
+
+        private void DrawValuableDropToast()
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 152f), ImGuiCond.Always, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.90f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoInputs |
+                                           ImGuiWindowFlags.NoNav;
+            if (ImGui.Begin("###ValuableDropToast", flags))
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.85f, 0.2f, 1f));
+                ImGui.TextUnformatted(this.dropToastText);
+                ImGui.PopStyleColor();
+                ImGui.End();
+            }
         }
 
         private void DrawAngeFillToast()

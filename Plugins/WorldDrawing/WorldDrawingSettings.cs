@@ -88,6 +88,11 @@ namespace WorldDrawing
         public bool ShowComboWeakAura = true;
 
         /// <summary>
+        ///     Draw exact GroundEffect hitboxes using the native zword-verified radius (+0x68).
+        /// </summary>
+        public bool ShowGroundEffectHitboxes = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]
