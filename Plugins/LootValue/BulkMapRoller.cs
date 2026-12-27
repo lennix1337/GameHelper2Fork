@@ -26,6 +26,7 @@ namespace LootValue
     {
         private static readonly string[] OrbBatchOrder =
         {
+            "Wisdom",
             "Alch",
             "Transmute",
             "Augment",
@@ -58,11 +59,16 @@ namespace LootValue
         private volatile bool running;
         private CancellationTokenSource? cts;
         private volatile string status = "Pronto.";
+        public int MinWaystoneTier = 15;
         public int MinWaystoneMods = 5;
         public bool VaalT15ToT16 = false;
+        public bool IncludeTablets = false;
+        public bool RerollDangerousMods = false;
         public int MaxTotalOrbs = 40;
         public int OrbsUsed { get; private set; }
         public int ItemsReady { get; private set; }
+        public int TotalTargets { get; private set; }
+        public int ProcessedTargets { get; private set; }
         public bool IsRunning => this.running;
         public string Status => this.status;
 
@@ -101,12 +107,23 @@ namespace LootValue
             this.ItemsReady = 0;
             this.cts = new CancellationTokenSource();
             var token = this.cts.Token;
-            var states = new List<SlotRunState>(candidates.Count);
-            foreach (var c in candidates) states.Add(new SlotRunState(c));
+            var sorted = new List<BulkTargetSlot>(candidates);
+            sorted.Sort((a, b) =>
+            {
+                var colCmp = (a.ScreenX / 48).CompareTo(b.ScreenX / 48);
+                return colCmp != 0 ? colCmp : a.ScreenY.CompareTo(b.ScreenY);
+            });
+            var states = new List<SlotRunState>(sorted.Count);
+            foreach (var c in sorted) states.Add(new SlotRunState(c));
+            this.TotalTargets = states.Count;
+            this.ProcessedTargets = 0;
             var orbMap = new Dictionary<string, (int X, int Y)>(orbs, StringComparer.OrdinalIgnoreCase);
+            var minTier = Math.Clamp(this.MinWaystoneTier, 1, 16);
             var minMods = Math.Clamp(this.MinWaystoneMods, 2, 6);
             var maxOrbs = Math.Clamp(this.MaxTotalOrbs, 1, 500);
             var vaalT15 = this.VaalT15ToT16;
+            var includeTablets = this.IncludeTablets;
+            var rerollDanger = this.RerollDangerousMods;
 
             _ = Task.Run(() =>
             {
@@ -119,6 +136,15 @@ namespace LootValue
                     }
 
                     bool Aborted() => token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput();
+
+                    void MarkDone(SlotRunState st)
+                    {
+                        if (!st.Done)
+                        {
+                            st.Done = true;
+                            this.ProcessedTargets++;
+                        }
+                    }
 
                     Item? ReadStateItem(SlotRunState st)
                     {
@@ -155,7 +181,7 @@ namespace LootValue
                             if (st.Done) continue;
                             if (st.Attempts >= 12)
                             {
-                                st.Done = true;
+                                MarkDone(st);
                                 st.Blocked = true;
                                 st.BlockReason = "Limite de tentativas";
                                 continue;
@@ -164,15 +190,18 @@ namespace LootValue
                             var item = ReadStateItem(st);
                             if (item == null)
                             {
-                                st.Done = true;
+                                MarkDone(st);
                                 continue;
                             }
 
                             var nextOrb = PickNextOrb(
                                 item,
                                 orbMap,
+                                minTier,
                                 minMods,
                                 vaalT15,
+                                includeTablets,
+                                rerollDanger,
                                 dangerousPatternsCsv,
                                 out var isReady,
                                 out var isSkippedLocked,
@@ -180,7 +209,7 @@ namespace LootValue
                                 out var blockReason);
                             if (isReady)
                             {
-                                st.Done = true;
+                                MarkDone(st);
                                 st.Ready = true;
                                 this.ItemsReady++;
                                 continue;
@@ -188,7 +217,7 @@ namespace LootValue
 
                             if (isSkippedLocked)
                             {
-                                st.Done = true;
+                                MarkDone(st);
                                 if (st.AppliedVaal)
                                 {
                                     st.Ready = true;
@@ -204,14 +233,14 @@ namespace LootValue
 
                             if (isSkippedUnid)
                             {
-                                st.Done = true;
+                                MarkDone(st);
                                 st.SkippedUnid = true;
                                 continue;
                             }
 
                             if (!nextOrb.HasValue)
                             {
-                                st.Done = true;
+                                MarkDone(st);
                                 if (blockReason != null)
                                 {
                                     st.Blocked = true;
@@ -272,7 +301,7 @@ namespace LootValue
                                         var item = ReadStateItem(st);
                                         if (item == null)
                                         {
-                                            st.Done = true;
+                                            MarkDone(st);
                                             break;
                                         }
 
@@ -327,7 +356,7 @@ namespace LootValue
 
                                         if (!changed)
                                         {
-                                            st.Done = true;
+                                            MarkDone(st);
                                             st.Blocked = true;
                                             st.BlockReason = $"Sem resposta após {orbName}";
                                             break;
@@ -340,8 +369,11 @@ namespace LootValue
                                         var next = PickNextOrb(
                                             updated,
                                             orbMap,
+                                            minTier,
                                             minMods,
                                             vaalT15,
+                                            includeTablets,
+                                            rerollDanger,
                                             dangerousPatternsCsv,
                                             out var isReadyNow,
                                             out var isLockedNow,
@@ -349,7 +381,7 @@ namespace LootValue
                                             out var nextBlockReason);
                                         if (isReadyNow)
                                         {
-                                            st.Done = true;
+                                            MarkDone(st);
                                             st.Ready = true;
                                             this.ItemsReady++;
                                             break;
@@ -357,7 +389,7 @@ namespace LootValue
 
                                         if (isLockedNow)
                                         {
-                                            st.Done = true;
+                                            MarkDone(st);
                                             if (st.AppliedVaal)
                                             {
                                                 st.Ready = true;
@@ -373,14 +405,14 @@ namespace LootValue
 
                                         if (isUnidNow)
                                         {
-                                            st.Done = true;
+                                            MarkDone(st);
                                             st.SkippedUnid = true;
                                             break;
                                         }
 
                                         if (!next.HasValue)
                                         {
-                                            st.Done = true;
+                                            MarkDone(st);
                                             if (nextBlockReason != null)
                                             {
                                                 st.Blocked = true;
@@ -449,8 +481,11 @@ namespace LootValue
         private static (string Name, int X, int Y)? PickNextOrb(
             Item item,
             IReadOnlyDictionary<string, (int X, int Y)> orbs,
+            int minTier,
             int minMods,
             bool vaalT15,
+            bool includeTablets,
+            bool rerollDanger,
             string dangerousCsv,
             out bool isReady,
             out bool isSkippedLocked,
@@ -468,6 +503,12 @@ namespace LootValue
             var isTablet = path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) || baseName.Contains("Tablet", StringComparison.OrdinalIgnoreCase);
             var isWaystone = path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) || baseName.Contains("Waystone", StringComparison.OrdinalIgnoreCase);
             if (!isTablet && !isWaystone) return null;
+            if (isTablet && !includeTablets) return null;
+            if (isWaystone)
+            {
+                var tier = MapPowerAndHildaAdvisor.ParseWaystoneTier(baseName, path);
+                if (tier > 0 && tier < minTier) return null;
+            }
 
             var isCorrupted = hasBase && b != null && b.IsCorrupted;
             if (isCorrupted || mods.IsMirrored)
@@ -478,6 +519,11 @@ namespace LootValue
 
             if (!mods.IsIdentified && mods.Rarity != Rarity.Normal)
             {
+                if (orbs.TryGetValue("Wisdom", out var wPt))
+                {
+                    return ("Wisdom", wPt.X, wPt.Y);
+                }
+
                 isSkippedUnid = true;
                 return null;
             }
@@ -524,7 +570,7 @@ namespace LootValue
             }
 
             // Waystone
-            var hasDanger = ItemModHelper.GetDangerousWaystoneTag(item, dangerousCsv) != null;
+            var hasDanger = rerollDanger && ItemModHelper.GetDangerousWaystoneTag(item, dangerousCsv) != null;
             if (hasDanger)
             {
                 if (mods.Rarity == Rarity.Magic)
@@ -593,7 +639,7 @@ namespace LootValue
             if (!item.TryGetComponent<Mods>(out var mods)) return string.Empty;
             var isCorrupted = item.TryGetComponent<Base>(out var b) && b.IsCorrupted;
             var sb = new StringBuilder(96);
-            sb.Append((int)mods.Rarity).Append('|').Append(isCorrupted ? 'C' : 'N').Append('|').Append(mods.EnchantMods.Count).Append('|');
+            sb.Append((int)mods.Rarity).Append('|').Append(isCorrupted ? 'C' : 'N').Append('|').Append(mods.IsIdentified ? 'I' : 'U').Append('|').Append(mods.EnchantMods.Count).Append('|');
             foreach (var (n, v) in mods.ExplicitMods)
             {
                 sb.Append(n).Append(':').Append(v.value0).Append(';');

@@ -204,7 +204,7 @@ namespace LootValue
             return new HildaBoardAdvice(bestLabel, bestTier, bestScore, reason, topLines);
         }
 
-        private static int ParseWaystoneTier(string baseName, string path)
+        internal static int ParseWaystoneTier(string baseName, string path)
         {
             var m = TierRegex.Match(baseName);
             if (!m.Success) m = TierRegex.Match(path);

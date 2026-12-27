@@ -2341,6 +2341,7 @@ namespace LootValue
                 return null;
             }
 
+            if (probe.Contains("Scroll of Wisdom", StringComparison.OrdinalIgnoreCase) || path.Contains("CurrencyIdentification", StringComparison.OrdinalIgnoreCase)) return "Wisdom";
             if (probe.Contains("Transmutation", StringComparison.OrdinalIgnoreCase)) return "Transmute";
             if (probe.Contains("Augmentation", StringComparison.OrdinalIgnoreCase)) return "Augment";
             if (probe.Contains("Regal", StringComparison.OrdinalIgnoreCase)) return "Regal";
@@ -2360,9 +2361,8 @@ namespace LootValue
         {
             var now = DateTime.UtcNow;
             var winArea = Core.Process.WindowArea;
-            if (now >= this.nextBulkScanUtc)
+            void RefreshBulkTargets()
             {
-                this.nextBulkScanUtc = now.AddMilliseconds(900);
                 this.cachedTrashSlots.Clear();
                 this.cachedBulkMapSlots.Clear();
                 this.autoDetectedOrbs.Clear();
@@ -2396,10 +2396,17 @@ namespace LootValue
 
                         var path = it.Path ?? string.Empty;
                         var baseName = it.TryGetComponent<Base>(out var b) ? b.BaseItemName ?? string.Empty : string.Empty;
-                        if (path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
-                            baseName.Contains("Waystone", StringComparison.OrdinalIgnoreCase) ||
-                            path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) ||
-                            baseName.Contains("Tablet", StringComparison.OrdinalIgnoreCase))
+                        var isWs = path.Contains("Waystone", StringComparison.OrdinalIgnoreCase) || baseName.Contains("Waystone", StringComparison.OrdinalIgnoreCase);
+                        var isTab = path.Contains("Tablet", StringComparison.OrdinalIgnoreCase) || baseName.Contains("Tablet", StringComparison.OrdinalIgnoreCase);
+                        if (isWs)
+                        {
+                            var tier = MapPowerAndHildaAdvisor.ParseWaystoneTier(baseName, path);
+                            if (tier == 0 || tier >= this.bulkRoller.MinWaystoneTier)
+                            {
+                                this.cachedBulkMapSlots.Add(new BulkTargetSlot(sl.ItemAddress, panelAddress, cx, cy, clientX, clientY));
+                            }
+                        }
+                        else if (isTab && this.bulkRoller.IncludeTablets)
                         {
                             this.cachedBulkMapSlots.Add(new BulkTargetSlot(sl.ItemAddress, panelAddress, cx, cy, clientX, clientY));
                         }
@@ -2408,6 +2415,12 @@ namespace LootValue
 
                 if (rightAddress != IntPtr.Zero) ScanSlotList(this.cachedRightSlots, rightScroll, rightAddress, checkTrash: true);
                 if (leftAddress != IntPtr.Zero) ScanSlotList(this.cachedLeftSlots, leftScroll, leftAddress, checkTrash: false);
+            }
+
+            if (now >= this.nextBulkScanUtc)
+            {
+                this.nextBulkScanUtc = now.AddMilliseconds(900);
+                RefreshBulkTargets();
             }
 
             if (rightAddress != IntPtr.Zero && this.autoVendor.ShowTrashPreview)
@@ -2419,6 +2432,25 @@ namespace LootValue
             {
                 if (this.autoVendor.IsRunning) this.autoVendor.Stop();
                 else this.autoVendor.Start(this.cachedTrashSlots);
+            }
+
+            if (!Core.GHSettings.ReadOnlyMode && Utils.IsKeyPressedAndNotTimeout(VK.F5, 400))
+            {
+                if (this.bulkRoller.IsRunning)
+                {
+                    this.bulkRoller.Stop();
+                }
+                else
+                {
+                    RefreshBulkTargets();
+                    var hotOrbs = this.autoCraft.GetOrbSlotsSnapshot();
+                    foreach (var (k, v) in this.autoDetectedOrbs) hotOrbs[k] = v;
+                    this.bulkRoller.Start(
+                        this.cachedBulkMapSlots,
+                        hotOrbs,
+                        this.Settings.DangerousMapModPatterns,
+                        this.ResolveLiveItemAddressAt);
+                }
             }
 
             ImGui.SetNextWindowPos(new Vector2(Math.Max(20f, winArea.Width * 0.5f - 190f), 14f), ImGuiCond.FirstUseEver);
@@ -2451,34 +2483,61 @@ namespace LootValue
             ImGui.TextDisabled($"Vendor: {this.autoVendor.Status}");
 
             ImGui.Separator();
-            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} detectados)");
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.65f, 1f), $"Bulk Waystone/Tablet Roller ({this.cachedBulkMapSlots.Count} alvos) [F5]");
             var mergedOrbs = this.autoCraft.GetOrbSlotsSnapshot();
             foreach (var (k, v) in this.autoDetectedOrbs) mergedOrbs[k] = v;
-            ImGui.TextDisabled(mergedOrbs.Count > 0
-                ? $"Orbs auto: {string.Join(", ", mergedOrbs.Keys)}"
-                : "Orbs: nenhum visível na aba/inv (ou calibre em Alt+C)");
+            var keyCheckOrbs = new[] { "Wisdom", "Alch", "Exalt", "Chaos", "Vaal" };
+            for (var oi = 0; oi < keyCheckOrbs.Length; oi++)
+            {
+                if (oi > 0) ImGui.SameLine(0f, 8f);
+                var ok = mergedOrbs.ContainsKey(keyCheckOrbs[oi]);
+                ImGui.TextColored(ok ? new Vector4(0.35f, 1f, 0.45f, 1f) : new Vector4(0.55f, 0.55f, 0.55f, 0.8f), ok ? $"{keyCheckOrbs[oi]} OK" : $"{keyCheckOrbs[oi]} -");
+            }
 
-            ImGui.SetNextItemWidth(52f);
+            ImGui.SetNextItemWidth(46f);
+            if (ImGui.DragInt("Min Tier##BrTier", ref this.bulkRoller.MinWaystoneTier, 0.2f, 1, 16))
+            {
+                this.nextBulkScanUtc = DateTime.MinValue;
+            }
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(46f);
             ImGui.DragInt("Min Mods##BrMin", ref this.bulkRoller.MinWaystoneMods, 0.2f, 2, 6);
             ImGui.SameLine();
+            ImGui.SetNextItemWidth(56f);
+            ImGui.DragInt("Max Orbs##BrOrbs", ref this.bulkRoller.MaxTotalOrbs, 1f, 1, 500);
+
             ImGui.Checkbox("Vaal T15->T16##BrVaal", ref this.bulkRoller.VaalT15ToT16);
             ImGui.SameLine();
-            ImGui.SetNextItemWidth(62f);
-            ImGui.DragInt("Max Orbs##BrOrbs", ref this.bulkRoller.MaxTotalOrbs, 1f, 1, 500);
+            if (ImGui.Checkbox("Tablets##BrTab", ref this.bulkRoller.IncludeTablets))
+            {
+                this.nextBulkScanUtc = DateTime.MinValue;
+            }
+            ImGui.SameLine();
+            ImGui.Checkbox("Rerolar Perigosos##BrDng", ref this.bulkRoller.RerollDangerousMods);
+
             if (!Core.GHSettings.ReadOnlyMode)
             {
                 if (this.bulkRoller.IsRunning)
                 {
-                    if (ImGui.SmallButton("Parar Roller (ESC)##BrStop")) this.bulkRoller.Stop();
+                    if (ImGui.SmallButton("Parar (F5/ESC)##BrStop")) this.bulkRoller.Stop();
                 }
-                else if (ImGui.SmallButton("Rolar Mapas/Tablets##BrStart"))
+                else if (ImGui.SmallButton("Rolar Mapas (F5)##BrStart"))
                 {
+                    RefreshBulkTargets();
+                    var startOrbs = this.autoCraft.GetOrbSlotsSnapshot();
+                    foreach (var (k, v) in this.autoDetectedOrbs) startOrbs[k] = v;
                     this.bulkRoller.Start(
                         this.cachedBulkMapSlots,
-                        mergedOrbs,
+                        startOrbs,
                         this.Settings.DangerousMapModPatterns,
                         this.ResolveLiveItemAddressAt);
                 }
+            }
+
+            if (this.bulkRoller.IsRunning && this.bulkRoller.TotalTargets > 0)
+            {
+                var frac = Math.Clamp((float)this.bulkRoller.ProcessedTargets / this.bulkRoller.TotalTargets, 0f, 1f);
+                ImGui.ProgressBar(frac, new Vector2(-1f, 14f), $"{this.bulkRoller.ProcessedTargets}/{this.bulkRoller.TotalTargets} | {this.bulkRoller.OrbsUsed} orbs");
             }
             ImGui.TextDisabled($"Roller: {this.bulkRoller.Status}");
 
