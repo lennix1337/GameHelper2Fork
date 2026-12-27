@@ -44,6 +44,7 @@ namespace WorldDrawing
         private readonly CombatTacticalHud tacticalHud = new();
         private readonly ClassTacticalOverlay classOverlay = new();
         private readonly PinnacleBossCoach pinnacleCoach = new();
+        private readonly UltraInstinctController ultraInstinct = new();
         private ConquerorsSiegeOverlay? conquerorsOverlay;
         private bool mapPreloadScanned;
         private string mapPreloadBanner = string.Empty;
@@ -75,6 +76,16 @@ namespace WorldDrawing
             ImGui.Checkbox("Show Post-Death Loot Shield countdown rings", ref this.Settings.ShowPostDeathLootShield);
             ImGui.Checkbox("Show Class Tactical HUD (Shadow Stealth / Duelist Stance & Squire)", ref this.Settings.ShowClassTacticalHud);
             ImGui.Checkbox("Show Pinnacle & Warlord Boss Script Coach", ref this.Settings.ShowPinnacleBossCoach);
+            ImGui.Separator();
+            ImGui.Checkbox("Ultra-Instinct Auto-Steer Dodge + Burst Sync (!ReadOnlyMode)", ref this.Settings.EnableUltraInstinct);
+            if (this.Settings.EnableUltraInstinct)
+            {
+                ImGui.Checkbox("Auto-Steer Dodge toward SafeSpot (Space)", ref this.Settings.AutoSteerDodge);
+                ImGui.SameLine();
+                ImGui.Checkbox("Auto Burst Sync on Stun/Freeze/Break (R)", ref this.Settings.AutoBurstSync);
+                ImGui.SliderInt("Dodge CD ms##UiDodCd", ref this.Settings.UltraInstinctDodgeCooldownMs, 400, 3000);
+                ImGui.SliderInt("Burst CD ms##UiBurCd", ref this.Settings.UltraInstinctBurstCooldownMs, 600, 5000);
+            }
             ImGui.Separator();
             ImGui.Checkbox("Conquerors 1.0 War-Table HUD (Army Power + Commanders)", ref this.Settings.EnableConquerorsGuard);
             if (this.Settings.EnableConquerorsGuard)
@@ -682,6 +693,37 @@ namespace WorldDrawing
                 bestSafeGrid,
                 bestSafeScreen));
 
+            var uiBlocking = inGame.GameUi.LeftPanel.IsVisible || inGame.GameUi.RightPanel.IsVisible;
+            if (!uiBlocking && this.Settings.EnableUltraInstinct)
+            {
+                if (immediateDanger && bestSafeScreen != Vector2.Zero)
+                {
+                    this.ultraInstinct.TryTriggerAutoDodge(bestSafeScreen, this.Settings);
+                }
+                else if (pinnacleTarget != null &&
+                         pinnacleTarget.TryGetComponent<Buffs>(out var pbBuffs) &&
+                         pbBuffs.StatusEffects != null &&
+                         !(pinnacleTarget.TryGetComponent<Targetable>(out var pbTgt) && !pbTgt.IsTargetable))
+                {
+                    string? ccTag = null;
+                    foreach (var k in pbBuffs.StatusEffects.Keys)
+                    {
+                        if (string.IsNullOrEmpty(k)) continue;
+                        if (k.Contains("heavy_stun", StringComparison.OrdinalIgnoreCase) && !k.Contains("buildup", StringComparison.OrdinalIgnoreCase)) { ccTag = "STUN"; break; }
+                        if (k.Contains("frozen", StringComparison.OrdinalIgnoreCase)) { ccTag = "FREEZE"; break; }
+                        if (k.Contains("electrocuted", StringComparison.OrdinalIgnoreCase)) { ccTag = "ELECTROCUTE"; break; }
+                        if (k.Contains("armour_break", StringComparison.OrdinalIgnoreCase) || k.Contains("broken_armour", StringComparison.OrdinalIgnoreCase)) { ccTag = "BREAK"; break; }
+                    }
+
+                    if (ccTag != null)
+                    {
+                        this.ultraInstinct.TryTriggerBurstSync(ccTag, this.Settings);
+                    }
+                }
+            }
+
+            this.ultraInstinct.DrawFlash(draw, playerScreen);
+
             if (this.projectileTracks.Count > this.seenIds.Count + 64)
             {
                 this.staleScratch.Clear();
@@ -1030,6 +1072,7 @@ namespace WorldDrawing
             this.conquerorsOverlay?.OnAreaChanged();
             this.tacticalHud.Reset();
             this.pinnacleCoach.Reset();
+            this.ultraInstinct.Reset();
             CombatThreatClassifier.UpdateSafeDodgeTelemetry(default);
         }
     }

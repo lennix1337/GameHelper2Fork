@@ -123,6 +123,26 @@ namespace WorldDrawing
         public bool ShowPinnacleBossCoach = true;
 
         /// <summary>
+        ///     Master switch for Ultra-Instinct Auto-Steer Dodge &amp; Burst Sync (gated by !ReadOnlyMode &amp; foreground focus).
+        /// </summary>
+        public bool EnableUltraInstinct = true;
+
+        /// <summary>
+        ///     Automatically steer Dodge Roll toward the 24-dir walkable SafeSpot on imminent danger and restore cursor.
+        /// </summary>
+        public bool AutoSteerDodge = true;
+
+        /// <summary>
+        ///     Automatically trigger Burst/Warcry key when a nearby Unique/Pinnacle boss enters Stun/Freeze/Electrocute/Armour Break.
+        /// </summary>
+        public bool AutoBurstSync = true;
+
+        public int UltraInstinctDodgeCooldownMs = 850;
+        public int UltraInstinctBurstCooldownMs = 1800;
+        public int UltraInstinctDodgeVk = 0x20; // Space
+        public int UltraInstinctBurstVk = 0x52; // R
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

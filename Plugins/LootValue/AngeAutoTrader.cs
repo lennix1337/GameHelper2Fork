@@ -62,6 +62,7 @@ namespace LootValue
         private readonly object queueLock = new();
         private readonly List<AngeQueuedOrder> queue = new();
         private volatile bool running;
+        private volatile bool daemonRunning;
         private CancellationTokenSource? cts;
         private volatile string status = "Parado.";
         public string ActiveCaptureSlot = string.Empty;
@@ -69,6 +70,17 @@ namespace LootValue
         public bool AutoClaimCompleted = true;
         public int MinGoldReserve = 50000;
         public int StepDelayMs = 240;
+
+        // Autonomous Market-Maker Daemon settings & telemetry
+        public string DaemonItemName = string.Empty;
+        public float DaemonBudgetEx = 500f;
+        public float DaemonMinSpreadPct = 2.0f;
+        public int DaemonRepostIntervalSec = 25;
+        public int DaemonCycles { get; private set; }
+        public int DaemonFills { get; private set; }
+        public int DaemonOrdersPosted { get; private set; }
+        public double DaemonEstProfitEx { get; private set; }
+        public bool IsDaemonRunning => this.daemonRunning;
 
         public CoordMap Coords => this.coords;
         public int QueueCount
@@ -232,45 +244,12 @@ namespace LootValue
                         }
 
                         this.status = $"Executando {placedCount + 1}/{snapshot.Count}: {order.WantQty}x {order.WantItem}";
-
-                        // Select "I Want" item
-                        if (!LootValueInput.LeftClickAt(c.IWantBoxX, c.IWantBoxY)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
-                        if (!LootValueInput.LeftClickAt(c.SearchInputX, c.SearchInputY)) break;
-                        Thread.Sleep(Random.Shared.Next(90, 140));
-                        if (!LootValueInput.SelectAllAndPaste(order.WantItem, pressEnter: true)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(60, 110));
-                        if (!LootValueInput.LeftClickAt(c.FirstResultX, c.FirstResultY)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
-
-                        // Select "I Have" item
-                        if (!LootValueInput.LeftClickAt(c.IHaveBoxX, c.IHaveBoxY)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
-                        if (!LootValueInput.LeftClickAt(c.SearchInputX, c.SearchInputY)) break;
-                        Thread.Sleep(Random.Shared.Next(90, 140));
-                        if (!LootValueInput.SelectAllAndPaste(order.HaveItem, pressEnter: true)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(60, 110));
-                        if (!LootValueInput.LeftClickAt(c.FirstResultX, c.FirstResultY)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
-
-                        // Quantities
-                        if (!LootValueInput.LeftClickAt(c.WantQtyX, c.WantQtyY)) break;
-                        Thread.Sleep(Random.Shared.Next(80, 130));
-                        if (!LootValueInput.SelectAllAndTypeDigits(order.WantQty)) break;
-                        Thread.Sleep(Random.Shared.Next(100, 160));
-                        if (!LootValueInput.LeftClickAt(c.HaveQtyX, c.HaveQtyY)) break;
-                        Thread.Sleep(Random.Shared.Next(80, 130));
-                        if (!LootValueInput.SelectAllAndTypeDigits(order.HaveQty)) break;
-                        Thread.Sleep(stepDelay + Random.Shared.Next(40, 90));
-
-                        if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput())
+                        if (!this.ExecuteSingleOrder(c, order, stepDelay, token))
                         {
-                            this.status = $"Abortado antes de confirmar ({placedCount} enviadas).";
+                            this.status = $"Abortado após {placedCount}/{snapshot.Count} ordens.";
                             return;
                         }
 
-                        // Place order
-                        if (!LootValueInput.LeftClickAt(c.PlaceOrderX, c.PlaceOrderY)) break;
                         placedCount++;
                         onOrderPlaced(order);
                         Thread.Sleep(stepDelay + Random.Shared.Next(140, 240));
@@ -288,6 +267,228 @@ namespace LootValue
                     this.running = false;
                 }
             }, token);
+        }
+
+        /// <summary>
+        ///     Autonomous Ange Market-Maker Daemon:
+        ///     Monitors completed fills -> auto-claims -> checks live L2 spread -> reposts opposite leg
+        ///     at top-of-book while enforcing Gold reserve, foreground focus, ReadOnlyMode, and ESC/F9 aborts.
+        /// </summary>
+        public void StartMarketMakerDaemon(
+            string itemName,
+            Func<bool> isAngeOpen,
+            Func<int> getCompletedOrders,
+            Func<(double Bid, double Ask, double Profit, double SpreadPct)?> getLiveBook,
+            Action<AngeQueuedOrder> onOrderPlaced)
+        {
+            if (this.running || this.daemonRunning) return;
+            if (Core.GHSettings.ReadOnlyMode)
+            {
+                this.status = "BLOQUEADO: ReadOnlyMode ativo.";
+                return;
+            }
+
+            if (!this.coords.IsCoreCalibrated)
+            {
+                this.status = "BLOQUEADO: calibre os 7 pontos da Ange primeiro.";
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(itemName))
+            {
+                this.status = "Selecione um item alvo para o Daemon.";
+                return;
+            }
+
+            if (!isAngeOpen())
+            {
+                this.status = "Abra a janela da Ange antes de iniciar o Daemon.";
+                return;
+            }
+
+            this.running = true;
+            this.daemonRunning = true;
+            this.DaemonItemName = itemName.Trim();
+            this.DaemonCycles = 0;
+            this.DaemonFills = 0;
+            this.DaemonOrdersPosted = 0;
+            this.DaemonEstProfitEx = 0;
+            this.cts = new CancellationTokenSource();
+            var token = this.cts.Token;
+            var c = this.coords;
+            var stepDelay = Math.Clamp(this.StepDelayMs, 140, 800);
+            var reserve = Math.Max(0, this.MinGoldReserve);
+            var minSpread = Math.Max(0.5, this.DaemonMinSpreadPct);
+            var budgetEx = Math.Max(20.0, this.DaemonBudgetEx);
+            var intervalSec = Math.Clamp(this.DaemonRepostIntervalSec, 10, 300);
+            var targetItem = this.DaemonItemName;
+
+            this.status = $"DAEMON ATIVO: {targetItem} (ESC/F9 para parar)";
+
+            _ = Task.Run(() =>
+            {
+                var nextSideIsBuy = true;
+                var lastPostedMs = 0L;
+                var lastPostedPrice = 0.0;
+                try
+                {
+                    while (!token.IsCancellationRequested)
+                    {
+                        if (LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput() || !isAngeOpen())
+                        {
+                            this.status = $"Daemon parado (foco/ESC/Ange fechada) após {this.DaemonOrdersPosted} ordens.";
+                            return;
+                        }
+
+                        var playerGold = ReadLiveGold();
+                        if (playerGold > 0 && playerGold < reserve)
+                        {
+                            this.status = $"DAEMON PAUSADO: Gold {playerGold:N0} < reserva {reserve:N0}.";
+                            return;
+                        }
+
+                        this.DaemonCycles++;
+                        var forceRepost = false;
+
+                        if (c.ClaimSlotX > 0 && getCompletedOrders() > 0)
+                        {
+                            this.status = "DAEMON: Fill detectado — coletando e invertendo lado!";
+                            LootValueInput.LeftClickAt(c.ClaimSlotX, c.ClaimSlotY);
+                            Thread.Sleep(stepDelay + Random.Shared.Next(120, 220));
+                            this.DaemonFills++;
+                            nextSideIsBuy = !nextSideIsBuy;
+                            forceRepost = true;
+                        }
+
+                        var nowMs = Environment.TickCount64;
+                        var book = getLiveBook();
+                        var elapsedSec = lastPostedMs == 0 ? int.MaxValue : (nowMs - lastPostedMs) / 1000.0;
+
+                        if (book.HasValue)
+                        {
+                            var (bid, ask, _, sp) = book.Value;
+                            var undercut = nextSideIsBuy
+                                ? lastPostedPrice > 0 && bid > lastPostedPrice * 1.005
+                                : lastPostedPrice > 0 && ask < lastPostedPrice * 0.995;
+
+                            if (sp >= minSpread && (forceRepost || undercut || elapsedSec >= intervalSec))
+                            {
+                                AngeQueuedOrder order;
+                                if (nextSideIsBuy && bid > 0)
+                                {
+                                    var qty = Math.Max(1, (int)Math.Floor(budgetEx / bid));
+                                    var haveEx = Math.Max(1, (int)Math.Round(qty * bid));
+                                    var estProfit = Math.Max(0.0, qty * (ask - bid));
+                                    order = new AngeQueuedOrder(targetItem, qty, "Exalted Orb", haveEx, estProfit, "MM-BID");
+                                    lastPostedPrice = bid;
+                                }
+                                else if (!nextSideIsBuy && ask > 0)
+                                {
+                                    var qty = Math.Max(1, (int)Math.Floor(budgetEx / Math.Max(0.01, bid > 0 ? bid : ask)));
+                                    var wantEx = Math.Max(1, (int)Math.Round(qty * ask));
+                                    var estProfit = Math.Max(0.0, qty * (ask - bid));
+                                    order = new AngeQueuedOrder("Exalted Orb", wantEx, targetItem, qty, estProfit, "MM-ASK");
+                                    lastPostedPrice = ask;
+                                }
+                                else
+                                {
+                                    order = new AngeQueuedOrder(string.Empty, 0, string.Empty, 0, 0, string.Empty);
+                                }
+
+                                if (order.WantQty > 0 && order.HaveQty > 0)
+                                {
+                                    this.status = $"DAEMON [{order.StrategyTag}]: {order.WantQty}x {order.WantItem} <- {order.HaveQty} {order.HaveItem}";
+                                    if (!this.ExecuteSingleOrder(c, order, stepDelay, token))
+                                    {
+                                        this.status = "Daemon abortado durante execução.";
+                                        return;
+                                    }
+
+                                    lastPostedMs = Environment.TickCount64;
+                                    this.DaemonOrdersPosted++;
+                                    this.DaemonEstProfitEx += order.EstProfitEx;
+                                    onOrderPlaced(order);
+                                    nextSideIsBuy = !nextSideIsBuy;
+                                }
+                            }
+                            else
+                            {
+                                this.status = $"DAEMON #{this.DaemonCycles}: spread {sp:0.1}% (próx. {Math.Max(0, (int)(intervalSec - elapsedSec))}s)";
+                            }
+                        }
+                        else
+                        {
+                            this.status = $"DAEMON #{this.DaemonCycles}: aguardando leitura L2...";
+                        }
+
+                        // Abortable 1s wait loop (responsive ESC / F9 kill switch)
+                        for (var s = 0; s < 3; s++)
+                        {
+                            if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape))
+                            {
+                                this.status = $"Daemon parado após {this.DaemonOrdersPosted} ordens.";
+                                return;
+                            }
+
+                            Thread.Sleep(500);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    this.status = $"Daemon erro: {ex.Message}";
+                }
+                finally
+                {
+                    this.daemonRunning = false;
+                    this.running = false;
+                }
+            }, token);
+        }
+
+        private bool ExecuteSingleOrder(CoordMap c, AngeQueuedOrder order, int stepDelay, CancellationToken token)
+        {
+            if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput())
+            {
+                return false;
+            }
+
+            // Select "I Want" item
+            if (!LootValueInput.LeftClickAt(c.IWantBoxX, c.IWantBoxY)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
+            if (!LootValueInput.LeftClickAt(c.SearchInputX, c.SearchInputY)) return false;
+            Thread.Sleep(Random.Shared.Next(90, 140));
+            if (!LootValueInput.SelectAllAndPaste(order.WantItem, pressEnter: true)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(60, 110));
+            if (!LootValueInput.LeftClickAt(c.FirstResultX, c.FirstResultY)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
+
+            // Select "I Have" item
+            if (!LootValueInput.LeftClickAt(c.IHaveBoxX, c.IHaveBoxY)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
+            if (!LootValueInput.LeftClickAt(c.SearchInputX, c.SearchInputY)) return false;
+            Thread.Sleep(Random.Shared.Next(90, 140));
+            if (!LootValueInput.SelectAllAndPaste(order.HaveItem, pressEnter: true)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(60, 110));
+            if (!LootValueInput.LeftClickAt(c.FirstResultX, c.FirstResultY)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(20, 60));
+
+            // Quantities
+            if (!LootValueInput.LeftClickAt(c.WantQtyX, c.WantQtyY)) return false;
+            Thread.Sleep(Random.Shared.Next(80, 130));
+            if (!LootValueInput.SelectAllAndTypeDigits(order.WantQty)) return false;
+            Thread.Sleep(Random.Shared.Next(100, 160));
+            if (!LootValueInput.LeftClickAt(c.HaveQtyX, c.HaveQtyY)) return false;
+            Thread.Sleep(Random.Shared.Next(80, 130));
+            if (!LootValueInput.SelectAllAndTypeDigits(order.HaveQty)) return false;
+            Thread.Sleep(stepDelay + Random.Shared.Next(40, 90));
+
+            if (token.IsCancellationRequested || LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput())
+            {
+                return false;
+            }
+
+            return LootValueInput.LeftClickAt(c.PlaceOrderX, c.PlaceOrderY);
         }
 
         public void DrawCrosshairs()

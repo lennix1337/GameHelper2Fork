@@ -5,15 +5,19 @@
 namespace LootValue
 {
     using System;
+    using System.Collections.Generic;
+    using System.IO;
     using System.Linq;
     using System.Numerics;
     using System.Text;
     using System.Threading;
     using System.Threading.Tasks;
     using GameHelper;
+    using GameHelper.RemoteEnums;
     using GameHelper.RemoteObjects.Components;
     using GameHelper.RemoteObjects.States.InGameStateObjects;
     using ImGuiNET;
+    using Newtonsoft.Json;
 
     /// <summary>
     ///     Automated 60Hz Memory-Verified Craft Roller:
@@ -45,9 +49,72 @@ namespace LootValue
         public int MaxRollsBudget = 50;
         public int DelayMs = 180;
         public bool UseShiftSpam = true;
+        public bool UseRecipeStateMachine = false;
+        public int ExaltMinScore = 50;
+        public string ActiveOrbCaptureSlot = string.Empty;
+
+        private string orbsPath = string.Empty;
+        private Dictionary<string, (int X, int Y)> orbSlots = new(StringComparer.OrdinalIgnoreCase);
 
         public string Status => this.status;
         public int RollsDone => this.rollsDone;
+
+        public void LoadOrbs(string path)
+        {
+            this.orbsPath = path;
+            try
+            {
+                if (File.Exists(path))
+                {
+                    var loaded = JsonConvert.DeserializeObject<Dictionary<string, int[]>>(File.ReadAllText(path));
+                    if (loaded != null)
+                    {
+                        this.orbSlots.Clear();
+                        foreach (var (k, v) in loaded)
+                        {
+                            if (v is { Length: 2 } && v[0] > 0 && v[1] > 0)
+                            {
+                                this.orbSlots[k] = (v[0], v[1]);
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore corrupt orb config.
+            }
+        }
+
+        public void SaveOrbs()
+        {
+            if (string.IsNullOrWhiteSpace(this.orbsPath)) return;
+            try
+            {
+                var dir = Path.GetDirectoryName(this.orbsPath);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var data = this.orbSlots.ToDictionary(kv => kv.Key, kv => new[] { kv.Value.X, kv.Value.Y });
+                File.WriteAllText(this.orbsPath, JsonConvert.SerializeObject(data, Formatting.Indented));
+            }
+            catch
+            {
+                // Best effort.
+            }
+        }
+
+        public bool HasNamedOrb(string name) => this.orbSlots.ContainsKey(name);
+
+        public void CaptureNamedOrbFromCursor()
+        {
+            if (string.IsNullOrEmpty(this.ActiveOrbCaptureSlot)) return;
+            if (LootValueInput.TryGetCursorPos(out var x, out var y))
+            {
+                this.orbSlots[this.ActiveOrbCaptureSlot] = (x, y);
+                this.status = $"Orb '{this.ActiveOrbCaptureSlot}' salvo em ({x}, {y})";
+                this.ActiveOrbCaptureSlot = string.Empty;
+                this.SaveOrbs();
+            }
+        }
 
         public void LockItem(IntPtr itemAddress, int screenX, int screenY)
         {
@@ -83,9 +150,15 @@ namespace LootValue
                 return;
             }
 
-            if (!this.HasOrbPos)
+            if (!this.UseRecipeStateMachine && !this.HasOrbPos)
             {
                 this.status = "BLOQUEADO: passe o mouse no Orb e aperte F7.";
+                return;
+            }
+
+            if (this.UseRecipeStateMachine && this.orbSlots.Count == 0)
+            {
+                this.status = "BLOQUEADO: calibre ao menos 1 orb da Recipe State Machine.";
                 return;
             }
 
@@ -103,11 +176,16 @@ namespace LootValue
             var delayMs = Math.Clamp(this.DelayMs, 110, 600);
             var minTargets = Math.Clamp(this.MinTargetMatches, 1, 6);
             var minScore = Math.Clamp(this.AutoStopRareScore, 40, 120);
-            var shiftSpam = this.UseShiftSpam;
+            var exaltMinScore = Math.Clamp(this.ExaltMinScore, 20, 100);
+            var useRecipe = this.UseRecipeStateMachine;
+            var orbSnapshot = new Dictionary<string, (int X, int Y)>(this.orbSlots, StringComparer.OrdinalIgnoreCase);
+            var shiftSpam = this.UseShiftSpam && !useRecipe;
             var patterns = (targetPatternsCsv ?? string.Empty)
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-            this.status = $"RODANDO (0/{maxRolls}) — ESC/F8 para abortar";
+            this.status = useRecipe
+                ? $"RECIPE SM RODANDO (0/{maxRolls}) — ESC/F8 para abortar"
+                : $"RODANDO (0/{maxRolls}) — ESC/F8 para abortar";
 
             _ = Task.Run(() =>
             {
@@ -151,9 +229,24 @@ namespace LootValue
                             return;
                         }
 
+                        var chosenOrbLabel = string.Empty;
                         if (!shiftSpam)
                         {
-                            if (!LootValueInput.RightClickAt(ox, oy))
+                            var clickX = ox;
+                            var clickY = oy;
+                            if (useRecipe)
+                            {
+                                var pick = PickRecipeOrb(beforeItem, orbSnapshot, exaltMinScore);
+                                if (!pick.HasValue)
+                                {
+                                    this.status = $"RECIPE SM: orb necessário não calibrado ({(beforeItem.TryGetComponent<Mods>(out var bm) ? bm.Rarity : Rarity.Normal)}).";
+                                    return;
+                                }
+
+                                (chosenOrbLabel, clickX, clickY) = pick.Value;
+                            }
+
+                            if (!LootValueInput.RightClickAt(clickX, clickY))
                             {
                                 this.status = "Abortado: janela sem foco.";
                                 return;
@@ -207,7 +300,9 @@ namespace LootValue
                             return;
                         }
 
-                        this.status = $"RODANDO ({i}/{maxRolls}) — ESC/F8 para parar";
+                        this.status = useRecipe && !string.IsNullOrEmpty(chosenOrbLabel)
+                            ? $"RECIPE [{chosenOrbLabel}] ({i}/{maxRolls}) — ESC/F8 para parar"
+                            : $"RODANDO ({i}/{maxRolls}) — ESC/F8 para parar";
                         var sleepMs = delayMs + Random.Shared.Next(-25, 36);
                         if (sleepMs > 0) Thread.Sleep(sleepMs);
                     }
@@ -320,6 +415,50 @@ namespace LootValue
             }
 
             return (false, string.Empty);
+        }
+
+        private static (string Name, int X, int Y)? PickRecipeOrb(
+            Item item,
+            IReadOnlyDictionary<string, (int X, int Y)> orbs,
+            int exaltMinScore)
+        {
+            if (!item.TryGetComponent<Mods>(out var mods)) return null;
+            var explicitCount = mods.ExplicitMods.Count;
+            var isWeapon = (item.Path ?? string.Empty).Contains("Weapons", StringComparison.OrdinalIgnoreCase);
+
+            static (string Name, int X, int Y)? First(
+                IReadOnlyDictionary<string, (int X, int Y)> map,
+                params string[] names)
+            {
+                foreach (var n in names)
+                {
+                    if (map.TryGetValue(n, out var pt)) return (n, pt.X, pt.Y);
+                }
+
+                return null;
+            }
+
+            switch (mods.Rarity)
+            {
+                case Rarity.Normal:
+                    return First(orbs, "Alch", "Transmute");
+                case Rarity.Magic:
+                    return explicitCount < 2
+                        ? First(orbs, "Augment", "Regal")
+                        : First(orbs, "Regal");
+                case Rarity.Rare:
+                    var eval = RareItemEvaluator.EvaluateMods(mods.ExplicitMods, explicitCount, isWeapon, 0);
+                    var score = eval?.Score ?? 0;
+                    if (explicitCount < 6 && score >= exaltMinScore)
+                    {
+                        var ex = First(orbs, "Exalt");
+                        if (ex.HasValue) return ex;
+                    }
+
+                    return First(orbs, "Chaos", "Scour");
+                default:
+                    return null;
+            }
         }
 
         private static string BuildModSignature(Item item)

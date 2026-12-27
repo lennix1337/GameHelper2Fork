@@ -209,6 +209,7 @@ namespace LootValue
             PoeNinjaPriceFetcher.Initialize(this.DllDirectory);
             this.flipLedger.Load(Path.Join(this.DllDirectory, "config", "flips.json"));
             this.angeAuto.Load(Path.Join(this.DllDirectory, "config", "ange_auto_coords.json"));
+            this.autoCraft.LoadOrbs(Path.Join(this.DllDirectory, "config", "craft_orbs.json"));
         }
 
         private bool TryMigrateLeagueDefault()
@@ -626,6 +627,10 @@ namespace LootValue
                 if (!string.IsNullOrEmpty(this.angeAuto.ActiveCaptureSlot))
                 {
                     this.angeAuto.CaptureActiveSlotFromCursor();
+                }
+                else if (!string.IsNullOrEmpty(this.autoCraft.ActiveOrbCaptureSlot))
+                {
+                    this.autoCraft.CaptureNamedOrbFromCursor();
                 }
                 else if (this.craftCoachOpen)
                 {
@@ -2935,6 +2940,42 @@ namespace LootValue
                 }
 
                 ImGui.Checkbox("Shift-Spam (1 orb segurado)", ref this.autoCraft.UseShiftSpam);
+                ImGui.SameLine();
+                ImGui.Checkbox("Recipe SM (Multi-Orb)", ref this.autoCraft.UseRecipeStateMachine);
+
+                if (this.autoCraft.UseRecipeStateMachine)
+                {
+                    ImGui.SetNextItemWidth(70f);
+                    ImGui.InputInt("Exalt Min Score##AcExSc", ref this.autoCraft.ExaltMinScore);
+                    void OrbBtn(string key, string label)
+                    {
+                        var cal = this.autoCraft.HasNamedOrb(key);
+                        var act = string.Equals(this.autoCraft.ActiveOrbCaptureSlot, key, StringComparison.OrdinalIgnoreCase);
+                        if (act) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.85f, 0.5f, 0.1f, 1f));
+                        else if (cal) ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.15f, 0.55f, 0.25f, 1f));
+                        if (ImGui.SmallButton($"{label}##orb_{key}"))
+                        {
+                            this.autoCraft.ActiveOrbCaptureSlot = key;
+                        }
+
+                        if (act || cal) ImGui.PopStyleColor();
+                    }
+
+                    OrbBtn("Transmute", "Transm");
+                    ImGui.SameLine();
+                    OrbBtn("Augment", "Aug");
+                    ImGui.SameLine();
+                    OrbBtn("Regal", "Regal");
+                    ImGui.SameLine();
+                    OrbBtn("Exalt", "Exalt");
+                    ImGui.SameLine();
+                    OrbBtn("Chaos", "Chaos");
+                    ImGui.SameLine();
+                    OrbBtn("Alch", "Alch");
+                    ImGui.SameLine();
+                    OrbBtn("Scour", "Scour");
+                    ImGui.TextDisabled("Clique no orb acima, passe o mouse no slot e aperte F7.");
+                }
                 ImGui.SetNextItemWidth(70f);
                 ImGui.InputInt("Min Mods Alvo##AcMin", ref this.autoCraft.MinTargetMatches);
                 ImGui.SameLine();
@@ -3651,6 +3692,41 @@ namespace LootValue
                     ImGui.TextUnformatted($"{i + 1}. [{q.StrategyTag}] {q.WantQty}x {q.WantItem} <- {q.HaveQty} {q.HaveItem} (est +{q.EstProfitEx:0.#} ex)");
                 }
             }
+
+            ImGui.Separator();
+            ImGui.TextColored(new Vector4(0.35f, 1f, 0.72f, 1f), "DAEMON MARKET-MAKER (Monitor -> Claim -> Repost Top-of-Book)");
+            var daemonItem = !string.IsNullOrWhiteSpace(this.selectedAngeItem) ? this.selectedAngeItem : this.angeAuto.DaemonItemName;
+            ImGui.TextDisabled($"Alvo: {(string.IsNullOrWhiteSpace(daemonItem) ? "(selecione na aba Arbitragem Real)" : daemonItem)}");
+            ImGui.SetNextItemWidth(90f);
+            ImGui.DragFloat("Min Spread %##DmSp", ref this.angeAuto.DaemonMinSpreadPct, 0.2f, 0.5f, 25f, "%.1f%%");
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(90f);
+            ImGui.InputInt("Intervalo s##DmInt", ref this.angeAuto.DaemonRepostIntervalSec, 5, 15);
+            ImGui.SameLine();
+            ImGui.SetNextItemWidth(100f);
+            ImGui.DragFloat("Budget Daemon##DmBud", ref this.angeAuto.DaemonBudgetEx, 25f, 20f, 50000f, "%.0f ex");
+
+            if (this.angeAuto.IsDaemonRunning)
+            {
+                if (ImGui.Button("■ PARAR DAEMON (ESC / F9)##DmStop"))
+                {
+                    this.angeAuto.Stop();
+                }
+            }
+            else if (!Core.GHSettings.ReadOnlyMode)
+            {
+                if (ImGui.Button("▶ INICIAR DAEMON MARKET-MAKER##DmStart"))
+                {
+                    this.angeAuto.StartMarketMakerDaemon(
+                        daemonItem,
+                        () => this.isAlvaExchangeOpen,
+                        () => this.liveCompletedOrderCount,
+                        () => this.ComputeLiveBookMetrics(),
+                        order => this.flipLedger.AddTrade(order.WantItem, order.WantQty, order.HaveQty, order.HaveQty + order.EstProfitEx, order.StrategyTag));
+                }
+            }
+
+            ImGui.TextDisabled($"Daemon KPIs: Ciclos {this.angeAuto.DaemonCycles} | Fills {this.angeAuto.DaemonFills} | Ordens {this.angeAuto.DaemonOrdersPosted} | Lucro Est +{this.angeAuto.DaemonEstProfitEx:0.#} ex");
         }
 
         private void DrawAlvaFlipLedgerTab(ArbitrageSnapshot? snap, FlipLedgerSummary summary, double exPerDiv)
