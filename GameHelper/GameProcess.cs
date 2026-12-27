@@ -82,6 +82,51 @@ namespace GameHelper
         public bool Foreground { get; private set; }
 
         /// <summary>
+        ///     Gets a value indicating whether either the game or this overlay process owns the foreground window.
+        ///     Prevents interactive ImGui menus from flickering/hiding when clicked.
+        /// </summary>
+        public bool ForegroundOrOverlay
+        {
+            get
+            {
+                if (this.Foreground)
+                {
+                    return true;
+                }
+
+                var fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                _ = GetWindowThreadProcessId(fg, out var fgPid);
+                return fgPid == (uint)Environment.ProcessId;
+            }
+        }
+
+        /// <summary>
+        ///     Returns Win32 foreground focus to the game window (e.g. after clicking an ImGui Start button).
+        /// </summary>
+        public bool FocusGameWindow()
+        {
+            try
+            {
+                var hwnd = this.Information?.MainWindowHandle ?? IntPtr.Zero;
+                if (hwnd == IntPtr.Zero)
+                {
+                    return false;
+                }
+
+                return SetForegroundWindow(hwnd);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
         ///     Gets the game size and position with respect to the monitor screen.
         /// </summary>
         public Rectangle WindowArea { get; private set; } = Rectangle.Empty;
@@ -437,6 +482,10 @@ namespace GameHelper
         }
 
         [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
 

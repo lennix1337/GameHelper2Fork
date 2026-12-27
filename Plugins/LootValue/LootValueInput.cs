@@ -122,6 +122,24 @@ namespace LootValue
         internal static bool CanSendInput() =>
             !Core.GHSettings.ReadOnlyMode && Core.Process.Foreground;
 
+        /// <summary>
+        ///     Returns focus to PoE2 after clicking an overlay button so automation starts reliably.
+        /// </summary>
+        internal static bool EnsureGameFocused(int waitMs = 350)
+        {
+            if (Core.GHSettings.ReadOnlyMode) return false;
+            if (Core.Process.Foreground) return true;
+            Core.Process.FocusGameWindow();
+            var deadline = Environment.TickCount64 + Math.Max(50, waitMs);
+            while (Environment.TickCount64 < deadline)
+            {
+                if (Core.Process.Foreground) return true;
+                Thread.Sleep(20);
+            }
+
+            return Core.Process.Foreground;
+        }
+
         internal static bool IsKeyDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
         internal static bool TryGetCursorPos(out int x, out int y)

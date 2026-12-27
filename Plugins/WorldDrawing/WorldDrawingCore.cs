@@ -115,7 +115,7 @@ namespace WorldDrawing
         {
             if (!this.Settings.EnableDodgePredictor ||
                 Core.States.GameCurrentState != GameStateTypes.InGameState ||
-                !Core.Process.Foreground)
+                !Core.Process.ForegroundOrOverlay)
             {
                 Core.IsInHeavyCombat = false;
                 return;

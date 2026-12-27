@@ -220,6 +220,12 @@ namespace LootValue
             {
                 try
                 {
+                    if (!LootValueInput.EnsureGameFocused())
+                    {
+                        this.status = "Abortado: não foi possível focar o PoE2.";
+                        return;
+                    }
+
                     var placedCount = 0;
                     foreach (var order in snapshot)
                     {
@@ -332,6 +338,12 @@ namespace LootValue
                 var lastPostedPrice = 0.0;
                 try
                 {
+                    if (!LootValueInput.EnsureGameFocused())
+                    {
+                        this.status = "Daemon abortado: não foi possível focar o PoE2.";
+                        return;
+                    }
+
                     while (!token.IsCancellationRequested)
                     {
                         if (LootValueInput.IsKeyDown(LootValueInput.VkEscape) || !LootValueInput.CanSendInput() || !isAngeOpen())

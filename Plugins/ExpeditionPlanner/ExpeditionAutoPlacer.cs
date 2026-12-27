@@ -102,6 +102,13 @@ namespace ExpeditionPlanner
             {
                 try
                 {
+                    if (!Core.Process.Foreground)
+                    {
+                        Core.Process.FocusGameWindow();
+                        var dl = Environment.TickCount64 + 350;
+                        while (!Core.Process.Foreground && Environment.TickCount64 < dl) Thread.Sleep(20);
+                    }
+
                     var placed = 0;
                     foreach (var pt in points)
                     {

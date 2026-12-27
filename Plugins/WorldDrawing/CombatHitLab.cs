@@ -159,7 +159,7 @@ namespace WorldDrawing
             var open = this.WindowOpen;
             ImGui.SetNextWindowSize(new System.Numerics.Vector2(440f, 0f), ImGuiCond.FirstUseEver);
             ImGui.SetNextWindowBgAlpha(0.93f);
-            if (!ImGui.Begin("Boss Hit-Lab Replay (F10)##CombatHitLab", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse))
+            if (!ImGui.Begin("Boss Hit-Lab Replay (F10)##CombatHitLab", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing))
             {
                 ImGui.End();
                 this.WindowOpen = open;

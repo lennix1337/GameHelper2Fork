@@ -568,8 +568,10 @@ namespace LootValue
             var hasInteractiveWindow = this.isAlvaExchangeOpen ||
                                        this.showAlvaArbitrageWindow ||
                                        this.craftCoachOpen ||
-                                       TradeApiPriceChecker.IsPopupOpen;
-            var gameFocused = !this.Settings.HideWhenGameInBackground || Core.Process.Foreground;
+                                       TradeApiPriceChecker.IsPopupOpen ||
+                                       (this.Settings.ShowBulkAutomationPanel &&
+                                        (this.cachedLeftPanelAddress != IntPtr.Zero || this.cachedRightPanelAddress != IntPtr.Zero));
+            var gameFocused = !this.Settings.HideWhenGameInBackground || Core.Process.ForegroundOrOverlay;
             if (!gameFocused && !hasInteractiveWindow)
             {
                 return;
@@ -3088,7 +3090,7 @@ namespace LootValue
             var open = this.craftCoachOpen;
             ImGui.SetNextWindowSize(new Vector2(360f, 0f), ImGuiCond.FirstUseEver);
             ImGui.SetNextWindowBgAlpha(0.92f);
-            if (ImGui.Begin("Craft Coach (Alt+C)##LootValueCraftCoach", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse))
+            if (ImGui.Begin("Craft Coach (Alt+C)##LootValueCraftCoach", ref open, ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoFocusOnAppearing))
             {
                 var headerColor = a.TargetHit
                     ? new Vector4(0.3f, 1f, 0.3f, 1f)

@@ -195,6 +195,12 @@ namespace LootValue
                 var shiftHeld = false;
                 try
                 {
+                    if (!LootValueInput.EnsureGameFocused())
+                    {
+                        this.status = "Abortado: não foi possível focar o PoE2.";
+                        return;
+                    }
+
                     if (shiftSpam)
                     {
                         if (!LootValueInput.RightClickAt(ox, oy))
