@@ -4,6 +4,7 @@ namespace LootValue
     using System.Collections.Generic;
     using System.Linq;
     using System.Net.Http;
+    using System.Threading;
     using System.Threading.Tasks;
     using Newtonsoft.Json.Linq;
 
@@ -41,7 +42,12 @@ namespace LootValue
         double MakerBidEx,
         double MakerAskEx,
         double ExPer1kGold,
-        string BestSellCurrency);
+        string BestSellCurrency,
+        string BuyCurrency = "Ex",
+        double BuyPriceInCurrency = 0,
+        string SellCurrency = "Ex",
+        double SellPriceInCurrency = 0,
+        string SourceTag = "ESTIMADO");
 
     public sealed record ArbitrageSnapshot(
         DateTime UpdatedUtc,
@@ -220,16 +226,169 @@ namespace LootValue
                 minVolumeDiv,
                 minSpreadPct);
 
+            // Query official multi-pair Ange traded rates (Ex / Chaos / Divine) for top 30 liquid items.
+            var realPairs = await FetchRealMultiPairOpportunitiesAsync(
+                leagueEnc,
+                allEntries,
+                exPerDiv,
+                chaosPerDiv,
+                ownedInAlva,
+                minVolumeDiv,
+                minSpreadPct).ConfigureAwait(false);
+
+            var combinedReal = realPairs.Count > 0 ? realPairs : tri;
+
             return new ArbitrageSnapshot(
                 DateTime.UtcNow,
                 league,
                 exPerDiv,
                 chaosPerDiv,
-                tri,
+                combinedReal,
                 maker,
                 sell,
                 priceMap,
                 null);
+        }
+
+        private static async Task<List<ArbitrageOpportunity>> FetchRealMultiPairOpportunitiesAsync(
+            string leagueEnc,
+            IReadOnlyList<ExchangeMarketEntry> allEntries,
+            double exPerDiv,
+            double chaosPerDiv,
+            IReadOnlyDictionary<string, long>? ownedInAlva,
+            double minVolumeDiv,
+            double minSpreadPct)
+        {
+            var results = new List<ArbitrageOpportunity>();
+            if (exPerDiv <= 0 || chaosPerDiv <= 0)
+            {
+                return results;
+            }
+
+            var exPerChaos = exPerDiv / chaosPerDiv;
+            var candidates = allEntries
+                .Where(e => e.VolumeDiv >= Math.Max(30.0, minVolumeDiv) && e.PrimaryDiv * exPerDiv >= 10.0)
+                .OrderByDescending(e => e.VolumeDiv)
+                .Take(30)
+                .ToList();
+
+            if (candidates.Count == 0)
+            {
+                return results;
+            }
+
+            using var gate = new SemaphoreSlim(6);
+            var tasks = candidates.Select(async e =>
+            {
+                await gate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    var url = $"https://poe.ninja/poe2/api/economy/exchange/current/details?league={leagueEnc}&type={Uri.EscapeDataString(e.Category)}&id={Uri.EscapeDataString(e.Id)}";
+                    var json = await Http.GetStringAsync(url).ConfigureAwait(false);
+                    var root = JObject.Parse(json);
+                    var pairs = root["pairs"]?.Children<JObject>();
+                    if (pairs == null)
+                    {
+                        return null;
+                    }
+
+                    var quotes = new List<(string Id, string Label, double Rate, double ExPrice, double VolDiv)>();
+                    foreach (var p in pairs)
+                    {
+                        var pid = p.Value<string>("id") ?? string.Empty;
+                        var rate = p.Value<double?>("rate") ?? 0;
+                        var vol = p.Value<double?>("volumePrimaryValue") ?? 0;
+                        if (rate <= 0 || vol < 5.0)
+                        {
+                            continue;
+                        }
+
+                        var (label, exPrice) = pid.ToLowerInvariant() switch
+                        {
+                            "exalted" => ("Ex", rate),
+                            "chaos" => ("Chaos", rate * exPerChaos),
+                            "divine" => ("Div", rate * exPerDiv),
+                            _ => (string.Empty, 0.0),
+                        };
+
+                        if (exPrice > 0 && label.Length > 0)
+                        {
+                            quotes.Add((pid, label, rate, exPrice, vol));
+                        }
+                    }
+
+                    if (quotes.Count < 2)
+                    {
+                        return null;
+                    }
+
+                    var bestBuy = quotes.OrderBy(q => q.ExPrice).First();
+                    var bestSell = quotes.OrderByDescending(q => q.ExPrice).First();
+                    if (string.Equals(bestBuy.Id, bestSell.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return null;
+                    }
+
+                    var profitUnitEx = bestSell.ExPrice - bestBuy.ExPrice;
+                    var spreadPct = (profitUnitEx / bestBuy.ExPrice) * 100.0;
+                    if (spreadPct < Math.Max(0.5, minSpreadPct) || spreadPct > 250.0)
+                    {
+                        return null;
+                    }
+
+                    long ownedQty = 0;
+                    if (ownedInAlva != null)
+                    {
+                        ownedInAlva.TryGetValue(e.Name, out ownedQty);
+                    }
+
+                    var tm = ComputeMakerTradeMetrics(bestBuy.ExPrice, bestSell.ExPrice, 500.0);
+                    return new ArbitrageOpportunity(
+                        e.Name,
+                        e.Category,
+                        $"{bestBuy.Label} -> {bestSell.Label}",
+                        bestBuy.Label,
+                        bestSell.Label,
+                        spreadPct,
+                        (spreadPct / 100.0) * exPerDiv,
+                        e.VolumeDiv,
+                        e.TotalChange7d,
+                        ownedQty,
+                        ownedQty * bestSell.ExPrice,
+                        bestBuy.ExPrice,
+                        e.PrimaryDiv,
+                        bestBuy.ExPrice,
+                        bestSell.ExPrice,
+                        tm.ExPer1kGold,
+                        bestSell.Label,
+                        bestBuy.Label,
+                        bestBuy.Rate,
+                        bestSell.Label,
+                        bestSell.Rate,
+                        "ANGE REAL");
+                }
+                catch
+                {
+                    return null;
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }).ToArray();
+
+            var fetched = await Task.WhenAll(tasks).ConfigureAwait(false);
+            foreach (var row in fetched)
+            {
+                if (row != null)
+                {
+                    results.Add(row);
+                }
+            }
+
+            return results
+                .OrderByDescending(o => o.ExPer1kGold * Math.Log10(Math.Max(10.0, o.VolumeDiv)))
+                .ToList();
         }
 
         public static (

@@ -129,6 +129,12 @@ namespace WorldDrawing
         private int bossHeavyStunPct;
         private int bossFreezePct;
         private int bossElectrocutePct;
+        private bool bossHasResists;
+        private int bossFireRes;
+        private int bossColdRes;
+        private int bossLightRes;
+        private int bossChaosRes;
+        private int bossArmour;
         private double bossTtkSec = -1;
 
         internal void Reset()
@@ -143,6 +149,7 @@ namespace WorldDrawing
             this.bossHeavyStunPct = 0;
             this.bossFreezePct = 0;
             this.bossElectrocutePct = 0;
+            this.bossHasResists = false;
             this.cachedRareTags.Clear();
             this.nextScanMs = 0;
         }
@@ -153,7 +160,8 @@ namespace WorldDrawing
             Vector2 playerGrid,
             bool showHud,
             bool showRareModTags,
-            bool showBossBuildupBars)
+            bool showBossBuildupBars,
+            bool showBossResists)
         {
             var nowMs = Environment.TickCount64;
             var bgDraw = ImGui.GetBackgroundDrawList();
@@ -186,7 +194,7 @@ namespace WorldDrawing
                 return;
             }
 
-            this.DrawHudWindow(showBossBuildupBars);
+            this.DrawHudWindow(showBossBuildupBars, showBossResists);
         }
 
         private void ScanCombatEntities(
@@ -358,11 +366,33 @@ namespace WorldDrawing
                     }
                 }
 
-                if (bestBoss.TryGetComponent<Stats>(out var bStats) && bStats.StatsChangedByBuffAndActions != null)
+                this.bossHasResists = false;
+                this.bossFireRes = 0;
+                this.bossColdRes = 0;
+                this.bossLightRes = 0;
+                this.bossChaosRes = 0;
+                this.bossArmour = 0;
+                if (bestBoss.TryGetComponent<Stats>(out var bStats))
                 {
                     this.bossInvuln =
-                        (bStats.StatsChangedByBuffAndActions.TryGetValue(GameStats.cannot_be_damaged, out var v1) && v1 != 0) ||
-                        (bStats.StatsChangedByBuffAndActions.TryGetValue(GameStats.base_cannot_be_damaged, out var v2) && v2 != 0);
+                        (bStats.StatsChangedByBuffAndActions != null &&
+                         ((bStats.StatsChangedByBuffAndActions.TryGetValue(GameStats.cannot_be_damaged, out var v1) && v1 != 0) ||
+                          (bStats.StatsChangedByBuffAndActions.TryGetValue(GameStats.base_cannot_be_damaged, out var v2) && v2 != 0)));
+
+                    var f = ReadCombinedStat(bStats, GameStats.fire_damage_resistance_percentage, GameStats.base_fire_damage_resistance_percentage);
+                    var c = ReadCombinedStat(bStats, GameStats.cold_damage_resistance_percentage, GameStats.base_cold_damage_resistance_percentage);
+                    var l = ReadCombinedStat(bStats, GameStats.lightning_damage_resistance_percentage, GameStats.base_lightning_damage_resistance_percentage);
+                    var ch = ReadCombinedStat(bStats, GameStats.chaos_damage_resistance_percentage, GameStats.base_chaos_damage_resistance_percentage);
+                    var arm = ReadSingleStat(bStats, GameStats.base_physical_damage_reduction_rating);
+                    if (f.Has || c.Has || l.Has || ch.Has || arm.Has)
+                    {
+                        this.bossHasResists = true;
+                        this.bossFireRes = f.Val;
+                        this.bossColdRes = c.Val;
+                        this.bossLightRes = l.Val;
+                        this.bossChaosRes = ch.Val;
+                        this.bossArmour = Math.Max(0, arm.Val);
+                    }
                 }
             }
             else
@@ -418,7 +448,7 @@ namespace WorldDrawing
             }
         }
 
-        private void DrawHudWindow(bool showBossBuildupBars)
+        private void DrawHudWindow(bool showBossBuildupBars, bool showBossResists)
         {
             var winSize = Core.Process.WindowArea.Size;
             ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 52f), ImGuiCond.FirstUseEver, new Vector2(0.5f, 0f));
@@ -494,9 +524,74 @@ namespace WorldDrawing
                         ImGui.PopStyleColor();
                     }
                 }
+
+                if (showBossResists && this.bossHasResists)
+                {
+                    ImGui.TextDisabled("RES:");
+                    DrawResistChip("F", this.bossFireRes);
+                    DrawResistChip("C", this.bossColdRes);
+                    DrawResistChip("L", this.bossLightRes);
+                    DrawResistChip("Ch", this.bossChaosRes);
+                    if (this.bossArmour > 0)
+                    {
+                        ImGui.SameLine(0f, 6f);
+                        ImGui.TextDisabled($"| Arm:{FormatNum(this.bossArmour)}");
+                    }
+                }
             }
 
             ImGui.End();
+        }
+
+        private static (bool Has, int Val) ReadCombinedStat(Stats stats, GameStats primary, GameStats baseStat)
+        {
+            var has = false;
+            var total = 0;
+            if (stats.StatsChangedByItems != null)
+            {
+                if (stats.StatsChangedByItems.TryGetValue(primary, out var v)) { total += v; has = true; }
+                else if (stats.StatsChangedByItems.TryGetValue(baseStat, out var b)) { total += b; has = true; }
+            }
+
+            if (stats.StatsChangedByBuffAndActions != null)
+            {
+                if (stats.StatsChangedByBuffAndActions.TryGetValue(primary, out var v)) { total += v; has = true; }
+                else if (!has && stats.StatsChangedByBuffAndActions.TryGetValue(baseStat, out var b)) { total += b; has = true; }
+            }
+
+            return (has, total);
+        }
+
+        private static (bool Has, int Val) ReadSingleStat(Stats stats, GameStats stat)
+        {
+            var has = false;
+            var total = 0;
+            if (stats.StatsChangedByItems != null && stats.StatsChangedByItems.TryGetValue(stat, out var v1))
+            {
+                total += v1;
+                has = true;
+            }
+
+            if (stats.StatsChangedByBuffAndActions != null && stats.StatsChangedByBuffAndActions.TryGetValue(stat, out var v2))
+            {
+                total += v2;
+                has = true;
+            }
+
+            return (has, total);
+        }
+
+        private static void DrawResistChip(string label, int val)
+        {
+            ImGui.SameLine(0f, 5f);
+            var col = val <= 0
+                ? new Vector4(0.3f, 1f, 0.35f, 1f)
+                : val < 50
+                    ? new Vector4(1f, 0.85f, 0.3f, 1f)
+                    : new Vector4(1f, 0.35f, 0.35f, 1f);
+            ImGui.PushStyleColor(ImGuiCol.Text, col);
+            ImGui.TextUnformatted($"{label}:{val}%");
+            ImGui.PopStyleColor();
         }
 
         private static string FormatNum(double v) => v switch

@@ -68,6 +68,21 @@ namespace WorldDrawing
         public bool ShowBossBuildupBars = true;
 
         /// <summary>
+        ///     Show live post-debuff Fire/Cold/Lightning/Chaos resistances and Armour on the Boss Tactical HUD.
+        /// </summary>
+        public bool ShowBossResists = true;
+
+        /// <summary>
+        ///     Show a brief top-center alert when rare encounters (Rogue Exile, rare Strongbox, Citadel) are preloaded.
+        /// </summary>
+        public bool ShowMapPreloadBanner = true;
+
+        /// <summary>
+        ///     Draw compact danger/type pills above closed Strongboxes.
+        /// </summary>
+        public bool ShowStrongboxTags = true;
+
+        /// <summary>
         ///     Gets the config related to Abyss Path drawing feature.
         /// </summary>
         public (bool enable, float width, Vector4 color)[] AbyssPath = new[]

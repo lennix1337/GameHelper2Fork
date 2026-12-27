@@ -46,11 +46,15 @@ namespace WorldDrawing
         private static readonly bool[] HeavyAnimLookup = BuildHeavyAnimLookup();
 
         private readonly Dictionary<uint, (Vector2 Pos, Vector2 Vel, long Ms)> projectileTracks = new();
+        private readonly Dictionary<uint, (Animation Anim, long StartMs)> activeCastStartMs = new();
         private readonly Dictionary<uint, long> hazardFirstSeenMs = new();
         private readonly List<(Vector2 GridPos, float Radius)> activeDangerZones = new();
         private readonly HashSet<uint> seenIds = new();
         private readonly List<uint> staleScratch = new();
         private readonly CombatTacticalHud tacticalHud = new();
+        private bool mapPreloadScanned;
+        private string mapPreloadBanner = string.Empty;
+        private long mapPreloadBannerUntilMs;
         private ActiveCoroutine? onAreaChangeCoroutine;
         private double lastDrawMs;
         private double peakDrawMs;
@@ -94,6 +98,9 @@ namespace WorldDrawing
             ImGui.Checkbox("Show exact Boss/Rare aim target (CurrentAction)", ref this.Settings.ShowBossAimTelegraphs);
             ImGui.Checkbox("Show hostile projectile trajectory rays (CPA)", ref this.Settings.ShowProjectileTrajectories);
             ImGui.Checkbox("Show Boss Heavy Stun / Freeze / Electrocute buildup", ref this.Settings.ShowBossBuildupBars);
+            ImGui.Checkbox("Show Boss live resistances & Armour", ref this.Settings.ShowBossResists);
+            ImGui.Checkbox("Show rare map preload toast (Exile / Strongbox / Citadel)", ref this.Settings.ShowMapPreloadBanner);
+            ImGui.Checkbox("Show closed Strongbox danger/type pills", ref this.Settings.ShowStrongboxTags);
             ImGui.Checkbox("Suggest nearest walkable LoS safe dodge spot", ref this.Settings.ShowSafeSpotSuggestion);
             ImGui.SliderFloat("Threat scan radius (grid)", ref this.Settings.ThreatScanRadius, 40f, 150f, "%.0f");
             ImGui.Separator();
@@ -149,6 +156,19 @@ namespace WorldDrawing
             var draw = ImGui.GetBackgroundDrawList();
             this.seenIds.Clear();
             this.activeDangerZones.Clear();
+
+            if (this.Settings.ShowMapPreloadBanner)
+            {
+                if (!this.mapPreloadScanned)
+                {
+                    this.TryScanMapPreloads(nowMs);
+                }
+
+                if (nowMs < this.mapPreloadBannerUntilMs && !string.IsNullOrEmpty(this.mapPreloadBanner))
+                {
+                    this.DrawMapPreloadToast();
+                }
+            }
 
             foreach (var entity in area.AwakeEntities.Values)
             {
@@ -235,6 +255,14 @@ namespace WorldDrawing
                     continue;
                 }
 
+                if (this.Settings.ShowStrongboxTags &&
+                    entity.TryGetComponent<Chest>(out var chest) &&
+                    chest.IsStrongbox && !chest.IsOpened)
+                {
+                    this.DrawStrongboxPills(draw, world, entity, render, path);
+                    continue;
+                }
+
                 if (!this.Settings.ShowThreatTelegraphs)
                 {
                     continue;
@@ -251,6 +279,23 @@ namespace WorldDrawing
                     var dist = MathF.Sqrt(distSq);
                     var isBoss = omp.Rarity == Rarity.Unique;
                     var isHeavy = IsHeavyTelegraphAnimation(actor.Animation);
+                    var castElapsedSec = 0f;
+                    if (isHeavy)
+                    {
+                        if (!this.activeCastStartMs.TryGetValue(entity.Id, out var cInfo) || cInfo.Anim != actor.Animation)
+                        {
+                            this.activeCastStartMs[entity.Id] = (actor.Animation, nowMs);
+                        }
+                        else
+                        {
+                            castElapsedSec = (nowMs - cInfo.StartMs) / 1000f;
+                        }
+                    }
+                    else
+                    {
+                        this.activeCastStartMs.Remove(entity.Id);
+                    }
+
                     var drewExactAim = false;
 
                     if (this.Settings.ShowBossAimTelegraphs && actor.HasCurrentAction && (isBoss || isHeavy))
@@ -288,7 +333,9 @@ namespace WorldDrawing
                                 draw.AddLine(targetScreen - new Vector2(0f, 9f), targetScreen + new Vector2(0f, 9f), 0xFFFFFFFFu, 1.8f);
                                 if (isHeavy)
                                 {
-                                    draw.AddText(targetScreen - new Vector2(36f, 24f), 0xFF4444FFu, $"!AIM {actor.Animation}");
+                                    var shortAnim = actor.Animation.ToString();
+                                    if (shortAnim.Length > 18) shortAnim = shortAnim[..18];
+                                    draw.AddText(targetScreen - new Vector2(44f, 24f), 0xFF4444FFu, $"!{shortAnim} ({castElapsedSec:0.1}s)");
                                 }
                             }
 
@@ -427,13 +474,14 @@ namespace WorldDrawing
                 foreach (var id in this.staleScratch)
                 {
                     this.projectileTracks.Remove(id);
+                    this.activeCastStartMs.Remove(id);
                     this.hazardFirstSeenMs.Remove(id);
                 }
             }
 
             if (this.Settings.ShowCombatHud || this.Settings.ShowRareModTags)
             {
-                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags, this.Settings.ShowBossBuildupBars);
+                this.tacticalHud.UpdateAndDraw(area, world, playerGrid, this.Settings.ShowCombatHud, this.Settings.ShowRareModTags, this.Settings.ShowBossBuildupBars, this.Settings.ShowBossResists);
             }
 
             sw.Stop();
@@ -606,11 +654,138 @@ namespace WorldDrawing
             }
         }
 
+        private void TryScanMapPreloads(long nowMs)
+        {
+            var pathNames = Core.CurrentAreaLoadedFiles?.PathNames;
+            if (pathNames == null || pathNames.Count == 0)
+            {
+                return;
+            }
+
+            this.mapPreloadScanned = true;
+            var hasUpgradedExile = false;
+            var hasExile = false;
+            var hasRareBox = false;
+            var hasPinnacle = false;
+
+            foreach (var p in pathNames.Keys)
+            {
+                if (string.IsNullOrEmpty(p)) continue;
+                if (p.Contains("RogueExileUpgraded", StringComparison.OrdinalIgnoreCase)) hasUpgradedExile = true;
+                else if (p.Contains("RogueExile", StringComparison.OrdinalIgnoreCase)) hasExile = true;
+                else if (p.Contains("UniqueStrongbox", StringComparison.OrdinalIgnoreCase) ||
+                         p.Contains("StrongboxUnique", StringComparison.OrdinalIgnoreCase) ||
+                         p.Contains("Strongbox", StringComparison.OrdinalIgnoreCase) &&
+                         (p.Contains("Arcanist", StringComparison.OrdinalIgnoreCase) ||
+                          p.Contains("Cartographer", StringComparison.OrdinalIgnoreCase) ||
+                          p.Contains("Diviner", StringComparison.OrdinalIgnoreCase)))
+                {
+                    hasRareBox = true;
+                }
+                else if (p.Contains("Citadel", StringComparison.OrdinalIgnoreCase) ||
+                         p.Contains("Pinnacle", StringComparison.OrdinalIgnoreCase))
+                {
+                    hasPinnacle = true;
+                }
+            }
+
+            var tags = new List<string>();
+            if (hasUpgradedExile) tags.Add("UPGRADED ROGUE EXILE");
+            else if (hasExile) tags.Add("ROGUE EXILE");
+            if (hasRareBox) tags.Add("STRONGBOX RARA");
+            if (hasPinnacle) tags.Add("PINNACLE / CITADEL");
+
+            if (tags.Count > 0)
+            {
+                this.mapPreloadBanner = $"MAPA: {string.Join("  •  ", tags)}";
+                this.mapPreloadBannerUntilMs = nowMs + 8000;
+            }
+        }
+
+        private void DrawMapPreloadToast()
+        {
+            var winSize = Core.Process.WindowArea.Size;
+            ImGui.SetNextWindowPos(new Vector2(winSize.Width * 0.5f, 88f), ImGuiCond.Always, new Vector2(0.5f, 0f));
+            ImGui.SetNextWindowBgAlpha(0.88f);
+            const ImGuiWindowFlags flags = ImGuiWindowFlags.NoDecoration |
+                                           ImGuiWindowFlags.AlwaysAutoResize |
+                                           ImGuiWindowFlags.NoFocusOnAppearing |
+                                           ImGuiWindowFlags.NoInputs |
+                                           ImGuiWindowFlags.NoNav;
+            if (ImGui.Begin("###MapPreloadToast", flags))
+            {
+                ImGui.PushStyleColor(ImGuiCol.Text, new Vector4(1f, 0.85f, 0.25f, 1f));
+                ImGui.TextUnformatted(this.mapPreloadBanner);
+                ImGui.PopStyleColor();
+                ImGui.End();
+            }
+        }
+
+        private void DrawStrongboxPills(
+            ImDrawListPtr draw,
+            WorldData world,
+            Entity entity,
+            Render render,
+            string path)
+        {
+            var pos3 = render.WorldPosition;
+            pos3.Z -= 120f;
+            var screen = world.WorldToScreen(pos3, render.TerrainHeight);
+            if (screen == Vector2.Zero) return;
+
+            var pills = new List<(string Tag, uint Color)>();
+            if (path.Contains("Arcanist", StringComparison.OrdinalIgnoreCase)) pills.Add(("ARCANIST", 0xFF55DDFFu));
+            else if (path.Contains("Researcher", StringComparison.OrdinalIgnoreCase)) pills.Add(("RESEARCHER", 0xFF88FF88u));
+            else if (path.Contains("Cartographer", StringComparison.OrdinalIgnoreCase)) pills.Add(("CARTOGRAPHER", 0xFF44AAFFu));
+            else if (path.Contains("Diviner", StringComparison.OrdinalIgnoreCase)) pills.Add(("DIVINER", 0xFFFF88FFu));
+            else if (entity.TryGetComponent<ObjectMagicProperties>(out var boxOmp) && boxOmp.Rarity == Rarity.Unique)
+                pills.Add(("UNIQUE BOX", 0xFF2288FFu));
+
+            if (entity.TryGetComponent<ObjectMagicProperties>(out var omp) && omp.Mods != null)
+            {
+                foreach (var (name, _) in omp.Mods)
+                {
+                    if (string.IsNullOrEmpty(name)) continue;
+                    if (name.Contains("Freeze", StringComparison.OrdinalIgnoreCase) && !pills.Exists(p => p.Tag == "FREEZE!"))
+                        pills.Add(("FREEZE!", 0xFFFFEE55u));
+                    else if (name.Contains("IceNova", StringComparison.OrdinalIgnoreCase) && !pills.Exists(p => p.Tag == "ICE NOVA!"))
+                        pills.Add(("ICE NOVA!", 0xFFFFAA33u));
+                    else if (name.Contains("Detonate", StringComparison.OrdinalIgnoreCase) && !pills.Exists(p => p.Tag == "DETONATE!"))
+                        pills.Add(("DETONATE!", 0xFF3333FFu));
+                    else if (name.Contains("Revive", StringComparison.OrdinalIgnoreCase) && !pills.Exists(p => p.Tag == "REVIVE!"))
+                        pills.Add(("REVIVE!", 0xFFFF66FFu));
+                    else if (name.Contains("Corrupt", StringComparison.OrdinalIgnoreCase) && !pills.Exists(p => p.Tag == "CORRUPTED"))
+                        pills.Add(("CORRUPTED", 0xFF6666FFu));
+
+                    if (pills.Count >= 3) break;
+                }
+            }
+
+            if (pills.Count == 0) return;
+
+            var totalW = 0f;
+            foreach (var p in pills) totalW += ImGui.CalcTextSize(p.Tag).X + 12f;
+            var x = screen.X - (totalW * 0.5f);
+            var y = screen.Y - 18f;
+            foreach (var p in pills)
+            {
+                var w = ImGui.CalcTextSize(p.Tag).X + 8f;
+                draw.AddRectFilled(new Vector2(x, y), new Vector2(x + w, y + 17f), 0xCC000000u, 3f);
+                draw.AddRect(new Vector2(x, y), new Vector2(x + w, y + 17f), p.Color, 3f, ImDrawFlags.None, 1f);
+                draw.AddText(new Vector2(x + 4f, y + 1f), p.Color, p.Tag);
+                x += w + 4f;
+            }
+        }
+
         private void ClearAll()
         {
             this.projectileTracks.Clear();
+            this.activeCastStartMs.Clear();
             this.hazardFirstSeenMs.Clear();
             this.activeDangerZones.Clear();
+            this.mapPreloadScanned = false;
+            this.mapPreloadBanner = string.Empty;
+            this.mapPreloadBannerUntilMs = 0;
             this.tacticalHud.Reset();
         }
     }
